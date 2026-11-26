@@ -28,10 +28,11 @@ export function ForexTTApp() {
 
   return (
     <Routes>
-      <Route index element={<Navigate to={fallback} replace />} />
+      {/* Absolute: a relative target under the catch-all resolves beneath the bad address and loops. */}
+      <Route index element={<Navigate to={`/forex-tt/${fallback}`} replace />} />
       {canSubmit && <Route path="submit" element={<ForexTT />} />}
       {canReview && <Route path="review" element={<ForexTTReview />} />}
-      <Route path="*" element={<Navigate to={fallback} replace />} />
+      <Route path="*" element={<Navigate to={`/forex-tt/${fallback}`} replace />} />
     </Routes>
   );
 }

@@ -233,7 +233,8 @@ export function Admin() {
 
     return (
         <Routes>
-            <Route index element={<Navigate to="signups" replace />} />
+            {/* Absolute: a relative target under the catch-all resolves beneath the bad address and loops. */}
+            <Route index element={<Navigate to="/admin/signups" replace />} />
             <Route path="signups" element={<SignupRequestsPanel />} />
             <Route path="accounts" element={<UserManagementPanel />} />
             <Route path="profiles" element={<DepartmentProfilesPanel />} />
@@ -241,7 +242,7 @@ export function Admin() {
             <Route path="archives" element={<AdminArchivesPanel />} />
             <Route path="testing" element={<TestingModePanel />} />
             <Route path="smtp" element={<SmtpSettingsPanel />} />
-            <Route path="*" element={<Navigate to="signups" replace />} />
+            <Route path="*" element={<Navigate to="/admin/signups" replace />} />
         </Routes>
     );
 }

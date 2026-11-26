@@ -4,6 +4,7 @@
  * goals, the measures catalogue, and what the specialist may and may not see.
  */
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach, describe } from 'node:test';
 import { connectTestDatabase, skipWithoutDatabase } from '../test-support/database.js';
 import { createAccount, lastAudit, prepareRoutes, startApp } from '../test-support/http.js';
@@ -26,6 +27,8 @@ describe('fit for duty health records', { skip: skipWithoutDatabase }, () => {
     await pool.query("DELETE FROM public_health_kpis WHERE code LIKE 'test_%'");
     await pool.query("UPDATE public_health_kpis SET active = TRUE WHERE code IN ('weight','height','bmi','waist')");
     await pool.query('UPDATE public_health_tiers SET monthly_amount = 0');
+    await pool.query("DELETE FROM batch_reviews WHERE batch_id IN (SELECT batch_id FROM batch_archives WHERE workflow_type = 'public_health')");
+    await pool.query("DELETE FROM batch_archives WHERE workflow_type = 'public_health'");
   }
 
   async function addParticipant(fields = {}) {
@@ -270,6 +273,41 @@ describe('fit for duty health records', { skip: skipWithoutDatabase }, () => {
 
     await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' });
     assert.equal((await officerCall('POST', `/pay-periods/${period.id}/refresh`)).status, 400);
+  });
+
+  test('a pay run shows its ABA review, and reopens only once the ABA is rejected', async () => {
+    await addParticipant();
+    const period = (await officerCall('POST', '/pay-periods', { paid_date: today })).json;
+    const run = async () => (await officerCall('GET', '/pay-periods')).json.find((r) => r.id === period.id);
+    const reopen = () => officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'draft' });
+
+    // Generate ABA files a batch that names the pay run, then submits the run.
+    const batchId = randomUUID();
+    await pool.query(
+      `INSERT INTO batch_archives (batch_id, root_batch_id, code, file_name, file_path, checksum, transactions, workflow_type, stage, stage_updated_at)
+       VALUES ($1, $1, $2, 'ph.aba', 'db://test', 'x', $3, 'public_health', 'submitted', NOW())`,
+      [batchId, `PHTEST${Date.now()}`, { period_id: period.id }]
+    );
+    assert.equal((await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' })).status, 200);
+    assert.equal((await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' })).status, 400, 'submitted once only');
+    assert.equal((await run()).review_stage, 'submitted');
+    assert.equal((await reopen()).status, 400, 'not while awaiting review');
+
+    const review = async (stage, comments) => {
+      await pool.query('UPDATE batch_archives SET stage = $1, stage_updated_at = NOW() WHERE batch_id = $2', [stage, batchId]);
+      await pool.query("INSERT INTO batch_reviews (batch_id, reviewer, status, comments, stage) VALUES ($1, 'Treasury', $2, $3, $2)", [batchId, stage, comments]);
+    };
+    await review('approved', 'OK to pay');
+    assert.equal((await run()).review_stage, 'approved');
+    assert.equal((await reopen()).status, 400, 'not once approved');
+
+    await review('rejected', 'Wrong paid date');
+    const rejected = await run();
+    assert.deepEqual([rejected.status, rejected.review_stage, rejected.review_comments], ['submitted', 'rejected', 'Wrong paid date']);
+    const reopened = await reopen();
+    assert.equal(reopened.status, 200);
+    assert.equal(reopened.json.status, 'draft');
+    assert.ok(await lastAudit(pool, 'public_health.period.reopened', period.id));
   });
 
   test('the officer adds, edits and retires measures', async () => {

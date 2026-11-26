@@ -132,6 +132,11 @@ export interface PublicHealthPayPeriod {
   aba_batch_id?: string | null;
   entry_count?: number;
   active_count?: number;
+  /** The latest ABA batch generated from this pay run, and its review. */
+  batch_code?: string | null;
+  review_stage?: 'submitted' | 'approved' | 'rejected' | null;
+  reviewed_at?: string | null;
+  review_comments?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -90,8 +90,32 @@ async function writeEntries(client, periodId, unticked = []) {
   return rowCount;
 }
 
-async function getPeriod(id) {
-  const { rows } = await pool.query('SELECT * FROM public_health_pay_periods WHERE id = $1', [id]);
+/**
+ * Pay runs with the review of their latest ABA batch. The batch records the
+ * pay run it was generated from (metadata.period_id), so the review result is
+ * read from the batch, never copied onto the pay run where the two could
+ * disagree.
+ */
+const PERIOD_SQL = `
+  SELECT p.*,
+         (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id) AS entry_count,
+         (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id AND e.active) AS active_count,
+         b.code AS batch_code, b.stage AS review_stage, b.stage_updated_at AS reviewed_at, b.review_comments
+    FROM public_health_pay_periods p
+    LEFT JOIN LATERAL (
+      SELECT ba.code, ba.stage, ba.stage_updated_at,
+             (SELECT r.comments FROM batch_reviews r WHERE r.batch_id = ba.batch_id
+               ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS review_comments
+        FROM batch_archives ba
+       WHERE ba.workflow_type = 'public_health'
+         AND ba.deleted_at IS NULL
+         AND ba.transactions->>'period_id' = p.id::text
+       ORDER BY ba.created_at DESC
+       LIMIT 1
+    ) b ON TRUE`;
+
+async function getPeriod(id, db = pool) {
+  const { rows } = await db.query(`${PERIOD_SQL} WHERE p.id = $1`, [id]);
   return rows[0] || null;
 }
 
@@ -391,19 +415,8 @@ router.patch(
 
 // ===== Pay periods =====
 router.get('/pay-periods', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
-  try {
-    const { rows } = await pool.query(
-      `SELECT p.*,
-              (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id) AS entry_count,
-              (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id AND e.active) AS active_count
-         FROM public_health_pay_periods p
-        ORDER BY p.created_at DESC`
-    );
-    res.json(rows);
-  } catch (err) {
-    console.error('Failed to load public health pay periods', err);
-    res.status(500).json({ message: 'Failed to load pay periods.' });
-  }
+  const { rows } = await pool.query(`${PERIOD_SQL} ORDER BY p.created_at DESC`);
+  res.json(rows);
 });
 
 router.post(
@@ -571,29 +584,31 @@ router.patch(
   [param('id').isUUID(), body('status').isIn(['draft', 'submitted'])],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    try {
-      const period = await getPeriod(req.params.id);
-      if (!period) {
-        res.status(404).json({ message: 'Pay period not found.' });
-        return;
+    const target = req.body.status;
+    const before = await withTransaction(pool, async (client) => {
+      const { rows: [locked] } = await client.query('SELECT id FROM public_health_pay_periods WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!locked) throw notFound('Pay period not found.');
+      const period = await getPeriod(locked.id, client);
+      if (target === 'submitted' && period.status !== 'draft') {
+        throw new ServiceError(400, 'Only a draft pay run can be submitted.');
       }
-      const { rows } = await pool.query(
-        `UPDATE public_health_pay_periods SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-        [req.body.status, period.id]
-      );
-      await recordAudit({
-        actor: req.user,
-        action: 'public_health.period.status_changed',
-        entityType: 'public_health_pay_period',
-        entityId: period.id,
-        before: { status: period.status },
-        after: { status: req.body.status },
-      });
-      res.json(rows[0]);
-    } catch (err) {
-      console.error('Failed to update public health pay period status', err);
-      res.status(500).json({ message: 'Failed to update pay period status.' });
-    }
+      // Reopening while a batch is awaiting review or approved would let the
+      // same people be paid twice, so only a rejected ABA reopens a pay run.
+      if (target === 'draft' && period.status !== 'draft' && period.review_stage && period.review_stage !== 'rejected') {
+        throw new ServiceError(400, 'Only a pay run whose ABA was rejected can be reopened.');
+      }
+      await client.query('UPDATE public_health_pay_periods SET status = $1, updated_at = NOW() WHERE id = $2', [target, period.id]);
+      return period;
+    });
+    await recordAudit({
+      actor: req.user,
+      action: target === 'draft' ? 'public_health.period.reopened' : 'public_health.period.status_changed',
+      entityType: 'public_health_pay_period',
+      entityId: before.id,
+      before: { status: before.status, review_stage: before.review_stage, batch_code: before.batch_code },
+      after: { status: target },
+    });
+    res.json(await getPeriod(before.id));
   }
 );
 

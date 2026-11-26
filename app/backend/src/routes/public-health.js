@@ -7,23 +7,63 @@ import { requirePermission } from '../services/authService.js';
 import { encryptSecret, decryptSecret } from '../services/encryption.js';
 import { recordAudit } from '../services/auditService.js';
 import { PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
+import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
+import { ServiceError, notFound } from '../lib/serviceError.js';
+import { bankDetailsComplete, levelRank } from '../lib/fitForDutyRules.js';
+import { closeGoalsReachedBy, loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
+import healthRecordsRouter from './public-health-records.js';
 
 const router = express.Router();
+const HEALTH = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
 
+// The participant master record: every field a create, import or edit may
+// set, validated and cleaned the same way for all three.
+const PARTICIPANT_FIELDS = [
+  'full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref',
+  'date_of_birth', 'sex', 'phone', 'workplace', 'emergency_contact', 'enrolled_on', 'consent_on', 'health_notes',
+];
+const DATE_FIELDS = new Set(['date_of_birth', 'enrolled_on', 'consent_on']);
 
-function tierRank(level) {
-  const idx = PUBLIC_HEALTH_TIERS.indexOf(level);
-  return idx === -1 ? PUBLIC_HEALTH_TIERS.length : idx;
+const participantValidators = (creating) => [
+  creating
+    ? body('full_name').isString().trim().notEmpty().withMessage('Enter the participant\'s full name.')
+    : body('full_name').optional().isString().trim().notEmpty().withMessage('The full name cannot be blank.'),
+  body('bank_bsb').optional({ nullable: true, checkFalsy: true }).matches(/^\d{3}-?\d{3}$/).withMessage('The BSB must be 6 digits, as 000-000.'),
+  body('bank_account').optional({ nullable: true }).isString(),
+  body('bank_account_name').optional({ nullable: true }).isString().isLength({ max: 120 }),
+  body('village').optional({ nullable: true }).isString().isLength({ max: 120 }),
+  body('external_ref').optional({ nullable: true }).isString().isLength({ max: 60 }),
+  body('date_of_birth').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The date of birth must be a date.'),
+  body('sex').optional({ nullable: true, checkFalsy: true }).isIn(['female', 'male']).withMessage('Sex must be female or male.'),
+  body('phone').optional({ nullable: true }).isString().isLength({ max: 40 }),
+  body('workplace').optional({ nullable: true }).isString().isLength({ max: 120 }),
+  body('emergency_contact').optional({ nullable: true }).isString().isLength({ max: 200 }),
+  body('enrolled_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The enrolment date must be a date.'),
+  body('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
+  body('health_notes').optional({ nullable: true }).isString().isLength({ max: 4000 }),
+  body('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
+];
+
+/** The fields `source` carries, trimmed, with blanks stored as null and BSBs as 000-000. */
+function participantFields(source, fields = PARTICIPANT_FIELDS) {
+  const picked = collectUpdates(source, fields);
+  for (const [key, value] of Object.entries(picked)) {
+    const text = value === null ? '' : String(value).trim();
+    picked[key] = text || null;
+    if (key === 'bank_bsb' && text) picked[key] = text.replace(/^(\d{3})-?(\d{3})$/, '$1-$2');
+    if (DATE_FIELDS.has(key) && text) picked[key] = text.slice(0, 10);
+  }
+  return picked;
 }
+
+const duplicateReference = (err) => {
+  if (err.code === '23505') return new ServiceError(409, 'Another participant already has this external reference.');
+  return err;
+};
 
 async function getPeriod(id) {
   const { rows } = await pool.query('SELECT * FROM public_health_pay_periods WHERE id = $1', [id]);
   return rows[0] || null;
-}
-
-function participantPayload(row) {
-  const { bank_account_enc, ...rest } = row;
-  return { ...rest, bank_account: decryptSecret(bank_account_enc) };
 }
 
 // ===== Tiers =====
@@ -73,74 +113,47 @@ router.put(
 );
 
 // ===== Participants =====
-router.get('/participants', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
-  try {
-    const { rows } = await pool.query(
-      `SELECT p.*, COALESCE(l.level, 'LV1') AS current_level
-         FROM public_health_participants p
-         LEFT JOIN LATERAL (
-           SELECT level
-             FROM public_health_participant_levels
-            WHERE participant_id = p.id
-              AND effective_to IS NULL
-            ORDER BY effective_from DESC
-            LIMIT 1
-         ) l ON TRUE
-        WHERE p.status <> 'removed'
-        ORDER BY p.full_name`
-    );
-    res.json(rows.map(participantPayload));
-  } catch (err) {
-    console.error('Failed to load public health participants', err);
-    res.status(500).json({ message: 'Failed to load participants.' });
-  }
+// Everyone on the programme, with their health summary. The specialist gets
+// the same list without bank details.
+router.get('/participants', HEALTH, async (req, res) => {
+  res.json(await loadParticipantSummaries(pool, { user: req.user }));
 });
 
 router.post(
   '/participants',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  [
-    body('full_name').isString().trim().notEmpty(),
-    body('bank_bsb').optional({ nullable: true }).matches(/^\d{3}-\d{3}$/),
-    body('bank_account').optional({ nullable: true }).isString(),
-    body('bank_account_name').optional({ nullable: true }).isString(),
-    body('village').optional({ nullable: true }).isString(),
-    body('external_ref').optional({ nullable: true }).isString(),
-  ],
+  participantValidators(true),
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    try {
-      const fullName = String(req.body.full_name).trim();
-      const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
-      const enc = encryptSecret(bankAccount);
-      // A participant without a level row would be paid as nothing, so the two
-      // inserts stand or fall together.
-      const participant = await withTransaction(pool, async (client) => {
-        const { rows } = await client.query(
-          `INSERT INTO public_health_participants (full_name, bank_bsb, bank_account_enc, bank_account_name, village, external_ref, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING *`,
-          [fullName, req.body.bank_bsb ?? null, enc, req.body.bank_account_name ?? null, req.body.village ?? null, req.body.external_ref ?? null, req.user.id]
-        );
-        await client.query(
-          `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
-           VALUES ($1, 'LV1', 'initial', $2)`,
-          [rows[0].id, req.user.id]
-        );
-        return rows[0];
-      });
-      await recordAudit({
-        actor: req.user,
-        action: 'public_health.participant.created',
-        entityType: 'public_health_participant',
-        entityId: participant.id,
-        after: { ...participant, bank_account: bankAccount },
-      });
-      res.status(201).json({ ...participantPayload(participant), current_level: 'LV1' });
-    } catch (err) {
-      console.error('Failed to create public health participant', err);
-      res.status(500).json({ message: 'Failed to create participant.' });
-    }
+    const fields = participantFields(req.body);
+    const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
+    const columns = [...Object.keys(fields), 'bank_account_enc', 'created_by'];
+    const values = [...Object.values(fields), encryptSecret(bankAccount), req.user.id];
+    // A participant without a level row would be paid as nothing, so the two
+    // inserts stand or fall together.
+    const participant = await withTransaction(pool, async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO public_health_participants (${columns.join(', ')})
+         VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})
+         RETURNING *`,
+        values
+      ).catch((err) => { throw duplicateReference(err); });
+      await client.query(
+        `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
+         VALUES ($1, 'LV1', 'initial', $2)`,
+        [rows[0].id, req.user.id]
+      );
+      return rows[0];
+    });
+    const { bank_account_enc: _enc, ...audited } = participant;
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.participant.created',
+      entityType: 'public_health_participant',
+      entityId: participant.id,
+      after: { ...audited, bank_account: bankAccount },
+    });
+    res.status(201).json(await loadParticipantRecord(pool, participant.id, req.user));
   }
 );
 
@@ -173,13 +186,14 @@ router.post(
               continue;
             }
           }
-          const enc = encryptSecret(item?.bank_account ? String(item.bank_account).trim() : null);
-          const village = item?.village ? String(item.village).trim() : null;
+          const fields = participantFields(item, ['full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref', 'phone', 'workplace']);
+          const columns = [...Object.keys(fields), 'bank_account_enc', 'created_by'];
+          const values = [...Object.values(fields), encryptSecret(item?.bank_account ? String(item.bank_account).trim() : null), req.user.id];
           const { rows } = await client.query(
-            `INSERT INTO public_health_participants (full_name, bank_bsb, bank_account_enc, bank_account_name, village, external_ref, created_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            `INSERT INTO public_health_participants (${columns.join(', ')})
+             VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})
              RETURNING id`,
-            [fullName, item?.bank_bsb ?? null, enc, item?.bank_account_name ?? null, village, externalRef, req.user.id]
+            values
           );
           await client.query(
             `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
@@ -207,51 +221,40 @@ router.post(
 router.patch(
   '/participants/:id',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  [param('id').isUUID()],
+  [param('id').isUUID(), ...participantValidators(false)],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    try {
-      const { rows } = await pool.query('SELECT * FROM public_health_participants WHERE id = $1', [req.params.id]);
-      if (!rows.length) {
-        res.status(404).json({ message: 'Participant not found.' });
-        return;
-      }
-      const existing = rows[0];
-      const fullName = req.body.full_name !== undefined ? String(req.body.full_name).trim() : existing.full_name;
-      const bankBsb = req.body.bank_bsb !== undefined ? req.body.bank_bsb : existing.bank_bsb;
-      const bankAccountName = req.body.bank_account_name !== undefined ? req.body.bank_account_name : existing.bank_account_name;
-      const village = req.body.village !== undefined ? (req.body.village ? String(req.body.village).trim() : null) : existing.village;
-      const status = req.body.status !== undefined ? req.body.status : existing.status;
-      let bankAccountEnc = existing.bank_account_enc;
-      if (req.body.bank_account !== undefined) {
-        bankAccountEnc = encryptSecret(req.body.bank_account ? String(req.body.bank_account).trim() : null);
-      }
-      const { rows: updated } = await pool.query(
-        `UPDATE public_health_participants
-            SET full_name = $1,
-                bank_bsb = $2,
-                bank_account_enc = $3,
-                bank_account_name = $4,
-                village = $5,
-                status = $6,
-                updated_at = NOW()
-          WHERE id = $7
-          RETURNING *`,
-        [fullName, bankBsb, bankAccountEnc, bankAccountName, village, status, req.params.id]
-      );
-      await recordAudit({
-        actor: req.user,
-        action: 'public_health.participant.updated',
-        entityType: 'public_health_participant',
-        entityId: req.params.id,
-        before: { full_name: existing.full_name, status: existing.status },
-        after: { full_name: fullName, status: status },
-      });
-      res.json(participantPayload(updated[0]));
-    } catch (err) {
-      console.error('Failed to update public health participant', err);
-      res.status(500).json({ message: 'Failed to update participant.' });
+    const { rows: [existing] } = await pool.query('SELECT * FROM public_health_participants WHERE id = $1', [req.params.id]);
+    if (!existing) throw notFound('Participant not found.');
+    const updates = { ...participantFields(req.body), ...collectUpdates(req.body, ['status']) };
+    // Encryption gives a new ciphertext every time, so compare the plain
+    // account number: an unchanged one is not rewritten or audited as changed.
+    const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
+    if (req.body.bank_account !== undefined && bankAccount !== (decryptSecret(existing.bank_account_enc) || null)) {
+      updates.bank_account_enc = encryptSecret(bankAccount);
     }
+    if (!Object.keys(updates).length) {
+      res.json(await loadParticipantRecord(pool, existing.id, req.user));
+      return;
+    }
+    const { clause, values } = buildUpdateAssignments(updates, 1);
+    await pool.query(
+      `UPDATE public_health_participants SET ${clause}, updated_at = NOW() WHERE id = $1`,
+      [existing.id, ...values]
+    ).catch((err) => { throw duplicateReference(err); });
+    const changed = Object.keys(updates).filter((key) => key !== 'bank_account_enc' && String(existing[key]) !== String(updates[key]));
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.participant.updated',
+      entityType: 'public_health_participant',
+      entityId: req.params.id,
+      before: Object.fromEntries(changed.map((key) => [key, existing[key]])),
+      after: {
+        ...Object.fromEntries(changed.map((key) => [key, updates[key]])),
+        ...('bank_account_enc' in updates ? { bank_account: 'changed' } : {}),
+      },
+    });
+    res.json(await loadParticipantRecord(pool, existing.id, req.user));
   }
 );
 
@@ -312,9 +315,9 @@ router.patch(
         const currentLevel = currentRows[0]?.level || 'LV1';
         const newLevel = req.body.level;
         const reasonText = String(req.body.reason).trim();
-        const direction = tierRank(newLevel) > tierRank(currentLevel)
+        const direction = levelRank(newLevel) > levelRank(currentLevel)
           ? 'promotion'
-          : tierRank(newLevel) < tierRank(currentLevel)
+          : levelRank(newLevel) < levelRank(currentLevel)
             ? 'demotion'
             : 'manual';
         // Closing the old level and opening the new one must not be separable:
@@ -331,13 +334,15 @@ router.patch(
            VALUES ($1, $2, $3, $4, $5)`,
           [participant.id, newLevel, direction, reasonText, req.user.id]
         );
-        return { participant, currentLevel, newLevel, reasonText };
+        // Goals toward a level the participant now holds have done their job.
+        const goalsClosed = await closeGoalsReachedBy(client, participant.id, newLevel);
+        return { participant, currentLevel, newLevel, reasonText, goalsClosed };
       });
       if (!changed) {
         res.status(404).json({ message: 'Participant not found.' });
         return;
       }
-      const { participant, currentLevel, newLevel, reasonText } = changed;
+      const { participant, currentLevel, newLevel, reasonText, goalsClosed } = changed;
       await recordAudit({
         actor: req.user,
         action: 'public_health.participant.level_changed',
@@ -345,8 +350,9 @@ router.patch(
         entityId: participant.id,
         before: { level: currentLevel },
         after: { level: newLevel, reason: reasonText },
+        metadata: { goals_closed: goalsClosed },
       });
-      res.json({ id: participant.id, current_level: newLevel });
+      res.json(await loadParticipantRecord(pool, participant.id, req.user));
     } catch (err) {
       console.error('Failed to change public health participant level', err);
       res.status(500).json({ message: 'Failed to change level.' });
@@ -444,7 +450,8 @@ router.get(
         ...period,
         entries: entries.map((e) => {
           const { bank_account_enc, ...rest } = e;
-          return { ...rest, bank_account: decryptSecret(bank_account_enc) };
+          const bankAccount = decryptSecret(bank_account_enc);
+          return { ...rest, bank_account: bankAccount, bank_ready: bankDetailsComplete(e.bank_bsb, bankAccount) };
         }),
       });
     } catch (err) {
@@ -559,5 +566,8 @@ router.get('/review', requirePermission(PERMISSIONS.PUBLIC_HEALTH_REVIEW), async
     res.status(500).json({ message: 'Failed to load review queue.' });
   }
 });
+
+// Health records: measures, check-ins, goals and the single participant record.
+router.use(healthRecordsRouter);
 
 export default router;

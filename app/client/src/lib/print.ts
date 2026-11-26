@@ -7,7 +7,7 @@
  * only content is written here. Printing is started from this side, because the
  * portal's CSP (script-src 'self') blocks an inline script inside the report.
  */
-export function printReport(title: string, bodyHtml: string, targetWindow?: Window): void {
+export function printReport(title: string, bodyHtml: string, targetWindow?: Window, extraStyles = ''): void {
   const win = targetWindow || window.open('', '_blank', 'width=1000,height=800');
   if (!win) return;
   const styles = `
@@ -21,6 +21,7 @@ export function printReport(title: string, bodyHtml: string, targetWindow?: Wind
     .totals { margin-top: 18px; }
     .totals h2 { font-size: 15px; margin: 0 0 6px; }
     @media print { body { margin: 0; } }
+    ${extraStyles}
   `;
   win.document.open();
   win.document.write(

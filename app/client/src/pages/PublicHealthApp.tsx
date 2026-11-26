@@ -2,27 +2,36 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '../contexts/useAuth';
 import { useAppSections } from '../components/appChrome';
 import { Participants } from './PublicHealth/Participants';
+import { ParticipantProfile } from './PublicHealth/ParticipantProfile';
+import { Progress } from './PublicHealth/Progress';
 import { PayPeriods } from './PublicHealth/PayPeriods';
 import { SettingsPanel } from './PublicHealth/Settings';
 import { Review } from './PublicHealth/Review';
 import './PublicHealth/wellness.css';
 
-type Tab = 'participants' | 'periods' | 'settings' | 'review';
+type Tab = 'participants' | 'progress' | 'periods' | 'settings' | 'review';
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
  * Only the name people see changed: the capability is still
  * `public_health_access` and the tables are still `public_health_*`, because
  * renaming those would be a migration with nothing to show for it.
+ *
+ * The officer (manage) runs everything. The health specialist (assess) sees
+ * participants and progress and records check-ins and goals, but not bank
+ * details, levels, pay runs or settings.
  */
 export function PublicHealthApp() {
   const { user } = useAuth();
   // The server checks these capabilities, not the role.
   const isManager = user?.permissions?.public_health_manage === true;
+  const isAssessor = user?.permissions?.public_health_assess === true;
   const isReviewer = user?.permissions?.public_health_review === true;
+  const health = isManager || isAssessor;
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
-    { id: 'participants', label: 'Participants', show: isManager },
+    { id: 'participants', label: 'Participants', show: health },
+    { id: 'progress', label: 'Progress', show: health },
     { id: 'periods', label: 'Pay runs', show: isManager },
     { id: 'settings', label: 'Settings', show: isManager },
     { id: 'review', label: 'Review', show: isReviewer },
@@ -44,12 +53,15 @@ export function PublicHealthApp() {
   return (
     <div className="wellness">
       <Routes>
-        <Route index element={<Navigate to={fallback} replace />} />
+        {/* Absolute: a relative target under the catch-all resolves beneath the bad address and loops. */}
+        <Route index element={<Navigate to={`/fit-for-duty/${fallback}`} replace />} />
         {has('participants') && <Route path="participants" element={<Participants />} />}
+        {has('participants') && <Route path="participants/:id" element={<ParticipantProfile />} />}
+        {has('progress') && <Route path="progress" element={<Progress />} />}
         {has('periods') && <Route path="periods" element={<PayPeriods />} />}
         {has('settings') && <Route path="settings" element={<SettingsPanel />} />}
         {has('review') && <Route path="review" element={<Review />} />}
-        <Route path="*" element={<Navigate to={fallback} replace />} />
+        <Route path="*" element={<Navigate to={`/fit-for-duty/${fallback}`} replace />} />
       </Routes>
     </div>
   );

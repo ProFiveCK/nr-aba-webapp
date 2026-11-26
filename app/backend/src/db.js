@@ -1118,6 +1118,133 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_ph_entries_period ON public_health_period_entries(period_id)');
 
+    // Fit for Duty health records. The participant master record gains the
+    // personal details a health programme needs; the measures themselves are
+    // rows in a catalogue, not columns, because which ones are taken is agreed
+    // with the specialist and changes without a code release.
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ADD COLUMN IF NOT EXISTS date_of_birth DATE,
+        ADD COLUMN IF NOT EXISTS sex TEXT,
+        ADD COLUMN IF NOT EXISTS phone TEXT,
+        ADD COLUMN IF NOT EXISTS workplace TEXT,
+        ADD COLUMN IF NOT EXISTS emergency_contact TEXT,
+        ADD COLUMN IF NOT EXISTS enrolled_on DATE,
+        ADD COLUMN IF NOT EXISTS consent_on DATE,
+        ADD COLUMN IF NOT EXISTS health_notes TEXT
+    `);
+    await client.query('ALTER TABLE public_health_participants DROP CONSTRAINT IF EXISTS public_health_participants_sex_check');
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ADD CONSTRAINT public_health_participants_sex_check CHECK (sex IS NULL OR sex IN ('female','male'))
+    `);
+    // Everyone already on the programme enrolled on the day they were added.
+    await client.query(`UPDATE public_health_participants SET enrolled_on = (created_at AT TIME ZONE 'Pacific/Nauru')::date WHERE enrolled_on IS NULL`);
+    await client.query(`ALTER TABLE public_health_participants ALTER COLUMN enrolled_on SET DEFAULT ((NOW() AT TIME ZONE 'Pacific/Nauru')::date)`);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_kpis (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        code TEXT NOT NULL UNIQUE CHECK (code ~ '^[a-z][a-z0-9_]{1,39}$'),
+        label TEXT NOT NULL,
+        unit TEXT,
+        decimals SMALLINT NOT NULL DEFAULT 1 CHECK (decimals BETWEEN 0 AND 3),
+        direction TEXT NOT NULL DEFAULT 'lower' CHECK (direction IN ('lower','higher','none')),
+        healthy_min NUMERIC(10,3),
+        healthy_max NUMERIC(10,3),
+        min_value NUMERIC(10,3),
+        max_value NUMERIC(10,3),
+        calculation TEXT CHECK (calculation IS NULL OR calculation IN ('bmi')),
+        description TEXT,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    // A starting set for the specialist to confirm; every row is editable in
+    // Settings, and existing rows are never overwritten here.
+    await client.query(`
+      INSERT INTO public_health_kpis (code, label, unit, decimals, direction, healthy_min, healthy_max, min_value, max_value, calculation, active, sort_order, description)
+      VALUES
+        ('weight',        'Weight',                    'kg',     1, 'lower',  NULL, NULL,  20,  350, NULL,  TRUE,  10, NULL),
+        ('height',        'Height',                    'cm',     1, 'none',   NULL, NULL, 100,  230, NULL,  TRUE,  20, 'Used to calculate BMI. If it is not measured at a check-in, the last recorded height is used.'),
+        ('bmi',           'BMI',                       'kg/m²',  1, 'lower',  18.5, 24.9, NULL, NULL, 'bmi', TRUE,  30, 'Calculated from weight and height when a check-in is saved.'),
+        ('waist',         'Waist circumference',       'cm',     1, 'lower',  NULL, NULL,  40,  250, NULL,  TRUE,  40, NULL),
+        ('bp_systolic',   'Blood pressure (systolic)', 'mmHg',   0, 'lower',    90,  120,  60,  260, NULL,  TRUE,  50, NULL),
+        ('bp_diastolic',  'Blood pressure (diastolic)','mmHg',   0, 'lower',    60,   80,  30,  160, NULL,  TRUE,  60, NULL),
+        ('resting_hr',    'Resting heart rate',        'bpm',    0, 'lower',    60,  100,  25,  220, NULL,  TRUE,  70, NULL),
+        ('glucose',       'Blood glucose (fasting)',   'mmol/L', 1, 'lower',   3.9,  5.5,   1,   35, NULL,  TRUE,  80, NULL),
+        ('body_fat',      'Body fat',                  '%',      1, 'lower',  NULL, NULL,   2,   75, NULL,  FALSE, 90, NULL),
+        ('hba1c',         'HbA1c',                     '%',      1, 'lower',  NULL,  5.6,   3,   20, NULL,  FALSE, 100, NULL),
+        ('cholesterol',   'Total cholesterol',         'mmol/L', 1, 'lower',  NULL,  5.0,   1,   20, NULL,  FALSE, 110, NULL),
+        ('walk_6min',     '6-minute walk distance',    'm',      0, 'higher', NULL, NULL,   0, 1000, NULL,  FALSE, 120, NULL)
+      ON CONFLICT (code) DO NOTHING
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_assessments (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        participant_id UUID NOT NULL REFERENCES public_health_participants(id) ON DELETE CASCADE,
+        assessed_on DATE NOT NULL,
+        assessor TEXT,
+        notes TEXT,
+        next_due_on DATE,
+        created_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        updated_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_ph_assessments_participant ON public_health_assessments(participant_id, assessed_on DESC, created_at DESC)');
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_assessment_values (
+        assessment_id UUID NOT NULL REFERENCES public_health_assessments(id) ON DELETE CASCADE,
+        kpi_id UUID NOT NULL REFERENCES public_health_kpis(id),
+        value NUMERIC(10,3) NOT NULL,
+        PRIMARY KEY (assessment_id, kpi_id)
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_goals (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        participant_id UUID NOT NULL REFERENCES public_health_participants(id) ON DELETE CASCADE,
+        kpi_id UUID NOT NULL REFERENCES public_health_kpis(id),
+        target_level TEXT NOT NULL CHECK (target_level IN ('LV1','LV2','LV3')),
+        comparator TEXT NOT NULL CHECK (comparator IN ('at_most','at_least')),
+        target_value NUMERIC(10,3) NOT NULL,
+        baseline_value NUMERIC(10,3),
+        set_on DATE NOT NULL DEFAULT ((NOW() AT TIME ZONE 'Pacific/Nauru')::date),
+        due_on DATE,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','achieved','withdrawn')),
+        closed_on DATE,
+        notes TEXT,
+        created_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_ph_goals_participant ON public_health_goals(participant_id, status)');
+
+    // Who created a Fit for Duty record is history, not ownership: deleting
+    // that person's login keeps the record and clears the link, as elsewhere.
+    for (const [table, column] of [
+      ['public_health_participants', 'created_by'],
+      ['public_health_participant_levels', 'created_by'],
+      ['public_health_pay_periods', 'created_by'],
+      ['public_health_assessments', 'created_by'],
+      ['public_health_assessments', 'updated_by'],
+      ['public_health_goals', 'created_by'],
+    ]) {
+      await client.query(`
+        ALTER TABLE ${table}
+          DROP CONSTRAINT IF EXISTS ${table}_${column}_fkey,
+          ADD CONSTRAINT ${table}_${column}_fkey FOREIGN KEY (${column}) REFERENCES reviewers(id) ON DELETE SET NULL
+      `);
+    }
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id BIGSERIAL PRIMARY KEY,

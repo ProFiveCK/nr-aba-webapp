@@ -111,10 +111,9 @@ export function Progress() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="wellness-section-title">Programme progress</h2>
-            <p className="wellness-section-subtitle">Where active participants stand, and how their results have moved since they joined.</p>
           </div>
           <div className="flex flex-wrap gap-2 self-start">
-            <button onClick={() => printCheckInSheet(rows, kpis)} className="toolbar-button" title="A blank form for a clinic day, one row per participant shown below">
+            <button onClick={() => printCheckInSheet(rows, kpis)} className="toolbar-button" >
               <ClipboardList size={16} aria-hidden="true" />Print check-in sheet
             </button>
             <button onClick={downloadCsv} className="toolbar-button"><Download size={16} aria-hidden="true" />Download CSV</button>
@@ -127,7 +126,7 @@ export function Progress() {
         <div className={`mt-5 grid grid-cols-2 gap-3 ${isManager ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
           <Stat label="Active participants" value={String(active.length)} />
           <Stat label="Ready to move up" value={String(ready.length)} tone={ready.length ? 'text-emerald-700' : undefined} />
-          <Stat label="Check-in due" value={String(overdue.length)} detail="Overdue or never checked in" tone={overdue.length ? 'text-amber-700' : undefined} />
+          <Stat label="Check-in due" value={String(overdue.length)} tone={overdue.length ? 'text-amber-700' : undefined} />
           {isManager && <Stat label="Allowance per fortnight" value={money(cost)} detail={`${money(cost * 26)} a year at current levels`} />}
         </div>
       </section>
@@ -169,7 +168,7 @@ export function Progress() {
         <section className="app-panel p-6">
           <h3 className="flex items-center gap-2 text-base font-semibold text-gray-900"><TrendingUp size={18} className="text-emerald-700" aria-hidden="true" />Ready to move up</h3>
           {!ready.length ? (
-            <p className="mt-3 text-sm text-gray-600">Nobody yet. A participant shows here when every goal toward their next level is met.</p>
+            <p className="mt-3 text-sm text-gray-600">Nobody yet.</p>
           ) : (
             <ul className="mt-3 divide-y divide-gray-100">
               {ready.map((p) => (
@@ -185,7 +184,6 @@ export function Progress() {
 
       <section className="app-panel p-6">
         <h3 className="text-base font-semibold text-gray-900">Results across the programme</h3>
-        <p className="text-sm text-gray-500">For participants with two or more readings: first reading against latest. Uses the filters below.</p>
         {!results.length ? (
           <p className="mt-3 text-sm text-gray-600">No check-ins recorded yet.</p>
         ) : (
@@ -227,7 +225,6 @@ export function Progress() {
       <section className="app-panel p-6">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
           <h3 className="text-base font-semibold text-gray-900">Participant results</h3>
-          <p className="text-xs text-gray-500">Latest reading, with the change since the first check-in underneath</p>
         </div>
         <div className="wellness-filterbar">
           <input type="search" aria-label="Search participants" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, village, workplace" className="wellness-input min-w-0 flex-1 sm:max-w-xs" />

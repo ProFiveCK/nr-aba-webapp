@@ -73,7 +73,7 @@ export function ParticipantProfile() {
     return (
       <div className="app-panel space-y-3 p-6">
         <BackLink />
-        <EmptyState title={error || 'Participant not found.'} detail="They may have been removed, or the link is out of date." />
+        <EmptyState title={error || 'Participant not found.'} />
       </div>
     );
   }
@@ -165,30 +165,22 @@ export function ParticipantProfile() {
 
       {record.ready_level && (
         <Banner tone="good" icon={<TrendingUp size={20} aria-hidden="true" />}
-          title={`Ready to move up to ${record.ready_level}`}
+          title={`All goals met — ready for ${record.ready_level}`}
           action={isManager && <button onClick={() => setDialog({ kind: 'level' })} className="toolbar-button wellness-primary">Move to {record.ready_level}</button>}
-        >
-          Every goal toward {record.ready_level} is met. {isManager ? 'Confirm the move to change their allowance from the next pay run.' : 'A Fit for Duty officer can now move them up.'}
-        </Banner>
+        />
       )}
       {record.status !== 'active' && (
-        <Banner tone="neutral" title="Inactive" action={isManager && <button onClick={() => setActive(true)} className="toolbar-button">Reactivate</button>}>
-          Not included in new pay runs. Their health record is kept.
-        </Banner>
+        <Banner tone="neutral" title="Inactive — not included in pay runs" action={isManager && <button onClick={() => setActive(true)} className="toolbar-button">Reactivate</button>} />
       )}
       {record.status === 'active' && record.check_in_status === 'none' && (
         <Banner tone="warn" icon={<ClipboardPlus size={20} aria-hidden="true" />} title="No check-in yet"
           action={canRecord && <button onClick={() => setDialog({ kind: 'checkin' })} className="toolbar-button wellness-primary">Record first check-in</button>}
-        >
-          The first check-in sets the baseline that goals and progress are measured from.
-        </Banner>
+        />
       )}
       {isManager && !record.bank_ready && (
         <Banner tone="bad" icon={<CreditCard size={20} aria-hidden="true" />} title="Bank details incomplete"
           action={<button onClick={() => setDialog({ kind: 'edit' })} className="toolbar-button">Add bank details</button>}
-        >
-          The allowance cannot be paid by ABA until the BSB and a 5 to 9 digit account number are recorded.
-        </Banner>
+        />
       )}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
@@ -199,7 +191,7 @@ export function ParticipantProfile() {
               action={canRecord && record.status === 'active' && record.current_level !== 'LV3' && <button onClick={() => setDialog({ kind: 'goal' })} className="wellness-row-action">Set goal</button>} />
             {!openGoals.length ? (
               <p className="mt-3 text-sm text-gray-600">
-                {record.current_level === 'LV3' ? 'At the top level. No goals to set.' : `No open goals. Set the goals that will move ${record.full_name} up to the next level.`}
+                {record.current_level === 'LV3' ? 'Top level.' : 'No open goals.'}
               </p>
             ) : goalLevels.map((level) => {
               const goals = openGoals.filter((g) => g.target_level === level);
@@ -256,7 +248,7 @@ export function ParticipantProfile() {
 
           {/* Latest results */}
           <section className="app-panel p-5 sm:p-6">
-            <SectionHead title="Latest results" detail={measured.length ? 'Change is since the first check-in' : undefined} />
+            <SectionHead title="Latest results" detail={measured.length ? 'change since first check-in' : undefined} />
             {!measured.length ? (
               <p className="mt-3 text-sm text-gray-600">No measurements yet.</p>
             ) : (
@@ -344,7 +336,7 @@ export function ParticipantProfile() {
               </div>
             )}
             {historyColumns.some((kpi) => kpi.healthy_min !== null || kpi.healthy_max !== null) && (
-              <p className="mt-2 text-xs text-gray-500">▲ above or ▼ below the healthy range set in Settings.</p>
+              <p className="mt-2 text-xs text-gray-500">▲▼ outside healthy range</p>
             )}
           </section>
         </div>
@@ -451,12 +443,11 @@ function SectionHead({ title, detail, action }: { title: string; detail?: string
   );
 }
 
-function Banner({ tone, icon, title, action, children }: {
+function Banner({ tone, icon, title, action }: {
   tone: 'good' | 'warn' | 'bad' | 'neutral';
   icon?: ReactNode;
   title: string;
   action?: ReactNode;
-  children: ReactNode;
 }) {
   const tones = {
     good: 'border-emerald-200 bg-emerald-50 text-emerald-900',
@@ -466,12 +457,9 @@ function Banner({ tone, icon, title, action, children }: {
   };
   return (
     <div role="status" className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${tones[tone]}`}>
-      <div className="flex items-start gap-3">
-        {icon && <span className="mt-0.5 shrink-0">{icon}</span>}
-        <div>
-          <p className="font-semibold">{title}</p>
-          <p className="text-sm opacity-90">{children}</p>
-        </div>
+      <div className="flex items-center gap-3">
+        {icon && <span className="shrink-0">{icon}</span>}
+        <p className="font-semibold">{title}</p>
       </div>
       {action && <div className="shrink-0">{action}</div>}
     </div>

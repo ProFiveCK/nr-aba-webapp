@@ -64,7 +64,6 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
   return (
     <Modal
       title={participant ? `Edit ${participant.full_name}` : 'Add participant'}
-      description={participant ? undefined : 'New participants start at LV1. Record their first check-in to set a baseline.'}
       onClose={onClose}
       closeDisabled={saving}
       closeLabel="Close participant form"
@@ -72,14 +71,14 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     >
       <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <FieldSet title="Personal">
-          <Field label="Full name *">
+          <Field label="Full name">
             <input {...text('full_name')} autoFocus placeholder="e.g. Jane Doe" autoComplete="off" />
           </Field>
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Date of birth">
               <AustralianDateInput value={form.date_of_birth} onChange={(e) => set('date_of_birth')(e.target.value)} className={INPUT} max={todayIsoDate()} name="date_of_birth" />
             </Field>
-            <Field label="Sex" hint="Some healthy ranges differ.">
+            <Field label="Sex">
               <select {...text('sex')}>
                 <option value="">Not recorded</option>
                 <option value="female">Female</option>
@@ -98,7 +97,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
               <input {...text('workplace')} placeholder="e.g. Ministry of Finance" />
             </Field>
           </div>
-          <Field label="Emergency contact" hint="Name, relationship and phone.">
+          <Field label="Emergency contact">
             <input {...text('emergency_contact')} placeholder="e.g. John Doe (husband) 557 9876" />
           </Field>
         </FieldSet>
@@ -108,19 +107,19 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
             <Field label="Enrolled on">
               <AustralianDateInput value={form.enrolled_on} onChange={(e) => set('enrolled_on')(e.target.value)} className={INPUT} name="enrolled_on" />
             </Field>
-            <Field label="Consent signed on" hint="Agreed to health data being recorded.">
+            <Field label="Consent signed on">
               <AustralianDateInput value={form.consent_on} onChange={(e) => set('consent_on')(e.target.value)} className={INPUT} max={todayIsoDate()} name="consent_on" />
             </Field>
             <Field label="Reference">
               <input {...text('external_ref')} placeholder="Optional ID" />
             </Field>
           </div>
-          <Field label="Health notes" hint="Conditions, medication or restrictions the specialist should know about.">
-            <textarea {...text('health_notes')} rows={3} />
+          <Field label="Health notes">
+            <textarea {...text('health_notes')} rows={3} placeholder="Conditions, medication, restrictions" />
           </Field>
         </FieldSet>
 
-        <FieldSet title="Bank details for the allowance">
+        <FieldSet title="Bank details">
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="BSB">
               <input value={form.bank_bsb} onChange={(e) => set('bank_bsb')(formatBsbInput(e.target.value))} className={`${INPUT} font-mono`} placeholder="000-000" maxLength={7} inputMode="numeric" />

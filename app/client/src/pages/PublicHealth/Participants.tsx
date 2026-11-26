@@ -85,7 +85,6 @@ export function Participants() {
     checkin: active.filter((p) => matchesFocus(p, 'checkin')).length,
     nogoals: active.filter((p) => matchesFocus(p, 'nogoals')).length,
     bank: active.filter((p) => matchesFocus(p, 'bank')).length,
-    cost: active.reduce((sum, p) => sum + p.allowance, 0),
     byLevel: Object.fromEntries(LEVELS.map((l) => [l, active.filter((p) => p.current_level === l).length])) as Record<PublicHealthTierCode, number>,
   }), [active]);
 
@@ -170,9 +169,6 @@ export function Participants() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="wellness-section-title">Participants</h2>
-            <p className="wellness-section-subtitle">
-              {isManager ? 'Health records, goals, levels and allowance details.' : 'Health records and goals. Open a participant to record a check-in.'}
-            </p>
           </div>
           <div className="flex flex-wrap gap-2 self-start">
             <button onClick={handlePrint} className="toolbar-button">Print list</button>
@@ -185,10 +181,10 @@ export function Participants() {
         <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${isManager ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
           <FocusTile label="Active" value={active.length} detail={LEVELS.map((l) => `${l} ${counts.byLevel[l]}`).join(' · ')} selected={focus === 'all'} onClick={() => setFocus('all')} />
           <FocusTile label="Ready to move up" value={counts.ready} icon={<TrendingUp size={16} aria-hidden="true" />} tone={counts.ready ? 'good' : undefined} selected={focus === 'ready'} onClick={() => setFocus(focus === 'ready' ? 'all' : 'ready')} />
-          <FocusTile label="Check-in due" value={counts.checkin} detail="Overdue or never checked in" icon={<CalendarClock size={16} aria-hidden="true" />} tone={counts.checkin ? 'warn' : undefined} selected={focus === 'checkin'} onClick={() => setFocus(focus === 'checkin' ? 'all' : 'checkin')} />
+          <FocusTile label="Check-in due" value={counts.checkin} icon={<CalendarClock size={16} aria-hidden="true" />} tone={counts.checkin ? 'warn' : undefined} selected={focus === 'checkin'} onClick={() => setFocus(focus === 'checkin' ? 'all' : 'checkin')} />
           <FocusTile label="No goals set" value={counts.nogoals} selected={focus === 'nogoals'} onClick={() => setFocus(focus === 'nogoals' ? 'all' : 'nogoals')} />
           {isManager && (
-            <FocusTile label="Bank details missing" value={counts.bank} detail={`Allowance ${money(counts.cost)} / fortnight`} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => setFocus(focus === 'bank' ? 'all' : 'bank')} />
+            <FocusTile label="Bank details missing" value={counts.bank} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => setFocus(focus === 'bank' ? 'all' : 'bank')} />
           )}
         </div>
 
@@ -237,7 +233,7 @@ export function Participants() {
                 {loading ? (
                   <tr><td colSpan={7}><LoadingState label="Loading participants…" /></td></tr>
                 ) : filtered.length === 0 ? (
-                  <tr><td colSpan={7}><EmptyState title={participants.length ? 'No participants match these filters.' : 'No participants yet.'} detail={participants.length ? 'Clear the search or filters.' : isManager ? 'Add a participant or import a CSV to begin.' : 'An officer adds participants.'} /></td></tr>
+                  <tr><td colSpan={7}><EmptyState title={participants.length ? 'No participants match these filters.' : 'No participants yet.'} /></td></tr>
                 ) : pages.pageRows.map((p) => (
                   <tr key={p.id} className="cursor-pointer hover:bg-[#f5f8fc]" onClick={() => navigate(`/fit-for-duty/participants/${p.id}`)}>
                     <td className="px-3 py-2">
@@ -254,7 +250,7 @@ export function Participants() {
                           <LevelBadge level={p.current_level} />
                         </button>
                       ) : <LevelBadge level={p.current_level} />}
-                      {isManager && <div className="mt-0.5 text-xs tabular-nums text-gray-500">{p.current_level === 'LV0' ? 'No payment' : `${money(p.allowance)} / fn`}</div>}
+                      {isManager && <div className="mt-0.5 text-xs tabular-nums text-gray-500">{p.current_level === 'LV0' ? 'No payment' : money(p.allowance)}</div>}
                     </td>
                     <td className="px-3 py-2">
                       <div className="tabular-nums text-gray-800">{formatDate(p.last_assessed_on)}</div>
@@ -281,7 +277,7 @@ export function Participants() {
 
         <div className="mt-2 space-y-2 md:hidden">
           {loading ? <LoadingState label="Loading participants…" /> : filtered.length === 0 ? (
-            <EmptyState title="No participants match these filters." detail="Clear the search or filters." />
+            <EmptyState title="No participants match these filters." />
           ) : pages.pageRows.map((p) => (
             <Link key={p.id} to={`/fit-for-duty/participants/${p.id}`} className="block rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm active:bg-gray-50">
               <div className="flex items-start justify-between gap-3">

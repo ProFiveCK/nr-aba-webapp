@@ -3,7 +3,7 @@ import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { Button, Modal, ModalActions } from '../../components/Ui';
 import { AustralianDateInput } from '../../components/AustralianDateInput';
-import { formatDate, todayIsoDate } from '../../lib/date';
+import { todayIsoDate } from '../../lib/date';
 import { LEVELS, formatValue, healthyRangeText } from '../../features/public-health/format';
 import { Field, INPUT } from './fields';
 import type {
@@ -78,19 +78,19 @@ export function GoalForm({ participant, kpis, onSaved, onClose }: {
   return (
     <Modal
       title="Set a goal"
-      description={<>{participant.full_name} is at {participant.current_level}.{added ? ` ${added} goal${added === 1 ? '' : 's'} added.` : ''}</>}
+      description={<>{participant.full_name}{added ? ` · ${added} added` : ''}</>}
       onClose={onClose}
       closeDisabled={saving}
       closeLabel="Close goal form"
     >
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(false); }}>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Measure *">
+          <Field label="Measure">
             <select value={kpiCode} onChange={(e) => setKpiCode(e.target.value)} className={INPUT} autoFocus>
               {choices.map((k) => <option key={k.code} value={k.code}>{k.label}</option>)}
             </select>
           </Field>
-          <Field label="Leads to level *" hint="Meeting every goal for a level makes them ready to move up.">
+          <Field label="Toward level">
             <select value={level} onChange={(e) => setLevel(e.target.value as PublicHealthTierCode)} className={INPUT}>
               {levels.map((l) => <option key={l} value={l}>{l}</option>)}
             </select>
@@ -98,16 +98,14 @@ export function GoalForm({ participant, kpis, onSaved, onClose }: {
         </div>
 
         {kpi && (
-          <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
-            {latest
-              ? <>Latest {kpi.label.toLowerCase()}: <strong className="tabular-nums">{formatValue(kpi, latest.value)}</strong> on {formatDate(latest.assessed_on)}. This becomes the baseline.</>
-              : <>No {kpi.label.toLowerCase()} recorded yet. Progress will show once it has been measured.</>}
-            {range && <span className="block text-xs text-gray-500">Healthy range: {range}</span>}
-          </div>
+          <dl className="flex gap-6 rounded-lg bg-gray-50 px-3 py-2 text-sm">
+            <div><dt className="text-xs text-gray-500">Latest</dt><dd className="font-semibold tabular-nums text-gray-900">{latest ? formatValue(kpi, latest.value) : '—'}</dd></div>
+            {range && <div><dt className="text-xs text-gray-500">Healthy</dt><dd className="tabular-nums text-gray-900">{range}</dd></div>}
+          </dl>
         )}
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={`Target: ${kpi?.direction === 'higher' ? 'at least' : 'at most'} *`}>
+          <Field label={`Target (${kpi?.direction === 'higher' ? 'at least' : 'at most'})`}>
             <div className="relative">
               <input
                 type="number"
@@ -124,15 +122,15 @@ export function GoalForm({ participant, kpis, onSaved, onClose }: {
             <AustralianDateInput value={dueOn} onChange={(e) => setDueOn(e.target.value)} className={INPUT} min={todayIsoDate()} name="due_on" />
           </Field>
         </div>
-        <Field label="Notes" hint="How the participant plans to get there, or advice given.">
+        <Field label="Notes">
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className={INPUT} />
         </Field>
 
         {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
         <ModalActions>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>{added ? 'Done' : 'Cancel'}</Button>
-          <Button type="button" variant="secondary" onClick={() => save(true)} disabled={saving}>Save and add another</Button>
-          <Button type="submit" loading={saving}>Save goal</Button>
+          <Button type="button" variant="secondary" onClick={() => save(true)} disabled={saving}>Save &amp; add another</Button>
+          <Button type="submit" loading={saving}>Save</Button>
         </ModalActions>
       </form>
     </Modal>

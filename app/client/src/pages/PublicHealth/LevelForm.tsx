@@ -25,21 +25,26 @@ export function LevelForm({ participant, onSaved, onClose }: {
   const lastMet = metGoals.map((g) => g.latest_on).filter(Boolean).sort().at(-1);
   const [level, setLevel] = useState<PublicHealthTierCode>(ready ?? participant.current_level);
   const [reason, setReason] = useState(ready
-    ? `Met all ${ready} goals${lastMet ? ` at the check-in on ${formatDate(lastMet)}` : ''}.`
+    ? `Met all ${ready} goals${lastMet ? ` (check-in ${formatDate(lastMet)})` : ''}`
     : '');
-  const [tiers, setTiers] = useState<PublicHealthTier[]>([]);
+  const [tiers, setTiers] = useState<PublicHealthTier[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     apiClient.get<PublicHealthTier[]>('/public-health/tiers').then((rows) => setTiers(rows || [])).catch(() => setTiers([]));
   }, []);
-  const amount = (code: string) => tiers.find((t) => t.code === code)?.monthly_amount;
-  const openGoalsReached = participant.goals.filter((g) => LEVELS.indexOf(g.target_level) <= LEVELS.indexOf(level));
 
+  const allowance = (code: PublicHealthTierCode) => {
+    if (code === 'LV0') return <span className="text-gray-500">No payment</span>;
+    if (!tiers) return null;
+    const amount = Number(tiers.find((t) => t.code === code)?.monthly_amount ?? 0);
+    return amount > 0 ? money(amount) : <span className="text-gray-400">Not set</span>;
+  };
+
+  const unchanged = level === participant.current_level;
   const save = async () => {
-    if (level === participant.current_level) { setError(`${participant.full_name} is already at ${level}.`); return; }
-    if (!reason.trim()) { setError('Give a reason. It is kept in the level history.'); return; }
+    if (!reason.trim()) { setError('Enter a reason.'); return; }
     setSaving(true);
     setError('');
     try {
@@ -56,44 +61,42 @@ export function LevelForm({ participant, onSaved, onClose }: {
 
   return (
     <Modal
-      title={ready ? `Move ${participant.full_name} up to ${ready}` : `Change level for ${participant.full_name}`}
-      description={<>Currently <LevelBadge level={participant.current_level} /> {amount(participant.current_level) !== undefined && <>at {money(amount(participant.current_level))} per fortnight</>}</>}
+      title={ready ? `Move up to ${ready}` : 'Change level'}
+      description={participant.full_name}
       onClose={onClose}
       closeDisabled={saving}
       closeLabel="Close level form"
+      size="sm"
     >
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <fieldset>
-          <legend className="text-sm font-medium text-gray-700">New level</legend>
-          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {LEVELS.map((code) => {
-              const selected = level === code;
-              return (
-                <label
-                  key={code}
-                  className={`flex cursor-pointer flex-col items-start gap-1 rounded-lg border p-3 text-sm transition focus-within:ring-2 focus-within:ring-brand/40 ${selected ? 'border-brand bg-[#eef3fb] ring-1 ring-brand' : 'border-gray-200 hover:border-gray-300'}`}
-                >
-                  <input type="radio" name="level" value={code} checked={selected} onChange={() => setLevel(code)} className="sr-only" />
-                  <span className="flex items-center gap-1.5"><LevelBadge level={code} />{code === participant.current_level && <span className="text-xs text-gray-500">current</span>}</span>
-                  <span className="tabular-nums text-gray-700">{code === 'LV0' ? 'No payment' : amount(code) !== undefined ? `${money(amount(code))} / fn` : '…'}</span>
-                </label>
-              );
-            })}
+      <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); if (!unchanged) save(); }}>
+        <fieldset className="overflow-hidden rounded-xl border border-gray-200">
+          <legend className="sr-only">Level</legend>
+          <div className="flex justify-between bg-gray-50 px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-gray-500" aria-hidden="true">
+            <span>Level</span><span>Per fortnight</span>
           </div>
+          {LEVELS.map((code) => {
+            const selected = level === code;
+            return (
+              <label
+                key={code}
+                className={`flex cursor-pointer items-center gap-3 border-t border-gray-100 px-4 py-3 text-sm transition-colors ${selected ? 'bg-[#eef3fb]' : 'hover:bg-gray-50'}`}
+              >
+                <input type="radio" name="level" value={code} checked={selected} onChange={() => setLevel(code)} className="h-4 w-4 shrink-0 accent-brand" />
+                <LevelBadge level={code} />
+                {code === participant.current_level && <span className="text-xs font-medium text-gray-500">Current</span>}
+                <span className="ml-auto font-medium tabular-nums text-gray-900">{allowance(code)}</span>
+              </label>
+            );
+          })}
         </fieldset>
-        <Field label="Reason *" hint="Kept in the participant’s level history and the audit log.">
-          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} className={INPUT} placeholder="e.g. Met milestone 2 goals" />
+
+        <Field label="Reason" error={error || undefined}>
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} className={INPUT} placeholder="e.g. Met milestone goals" />
         </Field>
-        <ul className="space-y-1 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600">
-          <li>The new allowance applies from the next pay run created. A draft pay run keeps the level it was created with.</li>
-          {level !== participant.current_level && openGoalsReached.length > 0 && (
-            <li>{openGoalsReached.length} open goal{openGoalsReached.length === 1 ? '' : 's'} toward {level} or below will close: met goals as achieved, the rest as withdrawn.</li>
-          )}
-        </ul>
-        {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
+
         <ModalActions>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button type="submit" loading={saving} disabled={level === participant.current_level}>Move to {level}</Button>
+          <Button type="submit" loading={saving} disabled={unchanged}>{unchanged ? 'Save' : `Move to ${level}`}</Button>
         </ModalActions>
       </form>
     </Modal>

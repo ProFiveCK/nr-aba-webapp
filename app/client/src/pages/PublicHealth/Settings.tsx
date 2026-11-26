@@ -71,12 +71,10 @@ export function SettingsPanel() {
     <div className="space-y-6">
       <section className="app-panel p-6">
         <h2 className="wellness-section-title">Programme settings</h2>
-        <p className="wellness-section-subtitle">The allowance for each level, the health measures taken at check-ins, and the payment source.</p>
       </section>
 
       <section className="app-panel p-6">
         <h2 className="text-lg font-semibold text-gray-900">Allowance per level</h2>
-        <p className="text-sm text-gray-500">Paid each fortnightly pay run. LV0 is a demotion with no payment. A pay run uses the amounts in force when it is created.</p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {LEVELS.map((code) => {
             const tier = tiers.find((t) => t.code === code);
@@ -115,10 +113,6 @@ export function SettingsPanel() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-gray-900">Health measures</h2>
-            <p className="max-w-2xl text-sm text-gray-500">
-              What the specialist records at each check-in. Agree the list, units and healthy ranges with the specialist and set them here; no system change is needed.
-              Retire a measure rather than removing it, so past readings stay readable.
-            </p>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2 self-start">
             <button onClick={() => printKpiCatalogue(kpis)} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print for specialist</button>
@@ -165,7 +159,6 @@ export function SettingsPanel() {
 
       <section className="app-panel p-6">
         <h2 className="text-lg font-semibold text-gray-900">Payment details</h2>
-        <p className="text-sm text-gray-500">Payments are drawn from the CBA-RON treasury account.</p>
         <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-3">
             <dt className="text-xs uppercase tracking-wide text-gray-500">Source BSB</dt>
@@ -244,7 +237,7 @@ function KpiForm({ kpi, onSaved, onClose }: { kpi: PublicHealthKpi | null; onSav
     <Modal title={kpi ? `Edit ${kpi.label}` : 'Add a health measure'} onClose={onClose} closeDisabled={saving} closeLabel="Close measure form" size="lg">
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Name *" className="sm:col-span-2">
+          <Field label="Name" className="sm:col-span-2">
             <input value={form.label} onChange={(e) => set('label', e.target.value)} className={INPUT} autoFocus placeholder="e.g. Waist circumference" />
           </Field>
           <Field label="Unit">
@@ -252,11 +245,11 @@ function KpiForm({ kpi, onSaved, onClose }: { kpi: PublicHealthKpi | null; onSav
           </Field>
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Which way is better" hint="Sets the direction of goals and of the better/worse arrows.">
+          <Field label="Better when">
             <select value={form.direction} onChange={(e) => set('direction', e.target.value as PublicHealthKpi['direction'])} className={INPUT}>
-              <option value="lower">Lower is better</option>
-              <option value="higher">Higher is better</option>
-              <option value="none">Record only (no goals)</option>
+              <option value="lower">Lower</option>
+              <option value="higher">Higher</option>
+              <option value="none">Record only</option>
             </select>
           </Field>
           <Field label="Decimal places">
@@ -264,12 +257,12 @@ function KpiForm({ kpi, onSaved, onClose }: { kpi: PublicHealthKpi | null; onSav
               {[0, 1, 2, 3].map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
           </Field>
-          <Field label="Display order" hint="Lower numbers come first.">
+          <Field label="Order">
             <input type="number" value={form.sort_order} onChange={(e) => set('sort_order', e.target.value)} className={INPUT} />
           </Field>
         </div>
         <fieldset className="rounded-xl border border-gray-200 p-3">
-          <legend className="px-1 text-sm font-medium text-gray-700">Healthy range <span className="font-normal text-gray-500">(flags results outside it; leave blank if none)</span></legend>
+          <legend className="px-1 text-sm font-medium text-gray-700">Healthy range</legend>
           <div className="grid grid-cols-2 gap-3">
             <Field label="From"><input type="number" step="any" value={form.healthy_min} onChange={(e) => set('healthy_min', e.target.value)} className={INPUT} /></Field>
             <Field label="To"><input type="number" step="any" value={form.healthy_max} onChange={(e) => set('healthy_max', e.target.value)} className={INPUT} /></Field>
@@ -277,21 +270,20 @@ function KpiForm({ kpi, onSaved, onClose }: { kpi: PublicHealthKpi | null; onSav
         </fieldset>
         {!kpi?.calculation && (
           <fieldset className="rounded-xl border border-gray-200 p-3">
-            <legend className="px-1 text-sm font-medium text-gray-700">Accepted entries <span className="font-normal text-gray-500">(values outside are refused as typing mistakes)</span></legend>
+            <legend className="px-1 text-sm font-medium text-gray-700">Accepted entries</legend>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Lowest"><input type="number" step="any" value={form.min_value} onChange={(e) => set('min_value', e.target.value)} className={INPUT} /></Field>
               <Field label="Highest"><input type="number" step="any" value={form.max_value} onChange={(e) => set('max_value', e.target.value)} className={INPUT} /></Field>
             </div>
           </fieldset>
         )}
-        <Field label="Notes for the specialist" hint="How to measure it, for example 'seated, after 5 minutes rest'.">
+        <Field label="How to measure">
           <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={2} className={INPUT} />
         </Field>
         <label className="flex items-center gap-2 text-sm text-gray-700">
           <input type="checkbox" checked={form.active} onChange={(e) => set('active', e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
-          In use: shown on new check-ins and reports
+          In use
         </label>
-        {kpi?.calculation && <p className="text-xs text-gray-500">This measure is calculated from weight and height, so it is never typed in.</p>}
         {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
         <ModalActions>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>

@@ -4,7 +4,7 @@ import { useToast } from '../../contexts/useToast';
 import { Button, Modal, ModalActions } from '../../components/Ui';
 import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { formatDate, toIsoDate, todayIsoDate } from '../../lib/date';
-import { formatValue, healthyRangeText } from '../../features/public-health/format';
+import { formatValue } from '../../features/public-health/format';
 import { Field, INPUT } from './fields';
 import type {
   PublicHealthAssessment, PublicHealthKpi, PublicHealthParticipant, PublicHealthParticipantRecord,
@@ -38,7 +38,6 @@ export function CheckInForm({ participant, kpis, assessment, onSaved, onClose }:
     () => kpis.filter((kpi) => !kpi.calculation && (kpi.active || (assessment && assessment.values[kpi.code] !== undefined))),
     [kpis, assessment]
   );
-  const bmi = kpis.find((kpi) => kpi.calculation === 'bmi' && kpi.active);
   const today = todayIsoDate();
   const [assessedOn, setAssessedOn] = useState(assessment?.assessed_on ?? today);
   const [nextDueOn, setNextDueOn] = useState(assessment ? assessment.next_due_on ?? '' : addDays(today, NEXT_CHECK_IN_DAYS));
@@ -109,7 +108,7 @@ export function CheckInForm({ participant, kpis, assessment, onSaved, onClose }:
     >
       <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Check-in date *">
+          <Field label="Check-in date">
             <AustralianDateInput value={assessedOn} onChange={(e) => changeDate(e.target.value)} className={INPUT} max={today} name="assessed_on" />
           </Field>
           <Field label="Measured by">
@@ -123,22 +122,18 @@ export function CheckInForm({ participant, kpis, assessment, onSaved, onClose }:
         <div>
           <div className="flex items-baseline justify-between gap-3">
             <h3 className="text-sm font-semibold text-gray-900">Measurements</h3>
-            <p className="text-xs text-gray-500">{filled} of {fields.length} entered · leave blank if not measured</p>
+            <p className="text-xs text-gray-500">{filled} of {fields.length}</p>
           </div>
           <div className="mt-2 grid gap-x-4 gap-y-3 sm:grid-cols-2">
             {fields.map((kpi) => {
               const last = participant.latest?.[kpi.code];
               const problem = outOfRange(kpi, values[kpi.code] ?? '');
-              const range = healthyRangeText(kpi);
               return (
                 <Field
                   key={kpi.code}
                   label={<>{kpi.label}{!kpi.active && <span className="ml-1 text-xs font-normal text-gray-500">(retired)</span>}</>}
                   error={problem || undefined}
-                  hint={[
-                    last && !editing ? `Last: ${formatValue(kpi, last.value)} on ${formatDate(last.assessed_on)}` : '',
-                    range ? `Healthy: ${range}` : '',
-                  ].filter(Boolean).join(' · ') || undefined}
+                  hint={last && !editing ? `Last ${formatValue(kpi, last.value)} · ${formatDate(last.assessed_on)}` : undefined}
                 >
                   <div className="relative">
                     <input
@@ -156,10 +151,9 @@ export function CheckInForm({ participant, kpis, assessment, onSaved, onClose }:
               );
             })}
           </div>
-          {bmi && <p className="mt-3 text-xs text-gray-500">BMI is worked out from weight and height when you save. If height is not measured today, the last recorded height is used.</p>}
         </div>
 
-        <Field label="Notes" hint="Observations, advice given, or why a measure was not taken.">
+        <Field label="Notes">
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} className={INPUT} />
         </Field>
 

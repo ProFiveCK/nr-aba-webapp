@@ -25,6 +25,7 @@ describe('fit for duty health records', { skip: skipWithoutDatabase }, () => {
     await pool.query('DELETE FROM public_health_participants');
     await pool.query("DELETE FROM public_health_kpis WHERE code LIKE 'test_%'");
     await pool.query("UPDATE public_health_kpis SET active = TRUE WHERE code IN ('weight','height','bmi','waist')");
+    await pool.query('UPDATE public_health_tiers SET monthly_amount = 0');
   }
 
   async function addParticipant(fields = {}) {
@@ -243,6 +244,32 @@ describe('fit for duty health records', { skip: skipWithoutDatabase }, () => {
     assert.equal(record.assessments.length, 1);
     assert.equal(record.all_goals.length, 1);
     assert.equal(record.level_history.length, 2);
+  });
+
+  test('a draft pay run is brought up to date, keeping unticked people out', async () => {
+    const a = await addParticipant({ full_name: 'Paid A' });
+    const b = await addParticipant({ full_name: 'Unticked B' });
+    const period = (await officerCall('POST', '/pay-periods', { paid_date: today })).json;
+    await officerCall('PUT', `/pay-periods/${period.id}/entries`, { entries: [{ participant_id: b.id, active: false }] });
+
+    // After the draft: amounts are set, a level changes and someone joins.
+    await pool.query("UPDATE public_health_tiers SET monthly_amount = CASE code WHEN 'LV1' THEN 100 WHEN 'LV2' THEN 150 ELSE monthly_amount END");
+    await officerCall('PATCH', `/participants/${a.id}/level`, { level: 'LV2', reason: 'test' });
+    await addParticipant({ full_name: 'Joined C' });
+
+    assert.equal((await specialistCall('POST', `/pay-periods/${period.id}/refresh`)).status, 403);
+    const res = await officerCall('POST', `/pay-periods/${period.id}/refresh`);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.deepEqual(res.json, { paid: 2, total: 250 });
+    const entries = (await officerCall('GET', `/pay-periods/${period.id}`)).json.entries;
+    assert.deepEqual(
+      Object.fromEntries(entries.map((e) => [e.full_name, [e.level, e.active, Number(e.amount)]])),
+      { 'Joined C': ['LV1', true, 100], 'Paid A': ['LV2', true, 150], 'Unticked B': ['LV1', false, 100] }
+    );
+    assert.ok(await lastAudit(pool, 'public_health.period.refreshed', period.id));
+
+    await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' });
+    assert.equal((await officerCall('POST', `/pay-periods/${period.id}/refresh`)).status, 400);
   });
 
   test('the officer adds, edits and retires measures', async () => {

@@ -61,6 +61,35 @@ const duplicateReference = (err) => {
   return err;
 };
 
+/**
+ * Writes a pay run's schedule: every active participant at their current
+ * level and that level's amount. Creating a pay run and updating a draft both
+ * come here, so the two always agree. Anyone in `unticked` stays left out;
+ * LV0 is never paid.
+ */
+async function writeEntries(client, periodId, unticked = []) {
+  await client.query('DELETE FROM public_health_period_entries WHERE period_id = $1', [periodId]);
+  const { rowCount } = await client.query(
+    `INSERT INTO public_health_period_entries (period_id, participant_id, level, active, amount)
+     SELECT $1, p.id, COALESCE(l.level, 'LV1'),
+            (COALESCE(l.level, 'LV1') <> 'LV0' AND NOT (p.id = ANY($2::uuid[]))),
+            COALESCE(t.monthly_amount, 0)
+       FROM public_health_participants p
+       LEFT JOIN LATERAL (
+         SELECT level
+           FROM public_health_participant_levels
+          WHERE participant_id = p.id
+            AND effective_to IS NULL
+          ORDER BY effective_from DESC
+          LIMIT 1
+       ) l ON TRUE
+       LEFT JOIN public_health_tiers t ON t.code = COALESCE(l.level, 'LV1')
+      WHERE p.status = 'active'`,
+    [periodId, unticked]
+  );
+  return rowCount;
+}
+
 async function getPeriod(id) {
   const { rows } = await pool.query('SELECT * FROM public_health_pay_periods WHERE id = $1', [id]);
   return rows[0] || null;
@@ -392,22 +421,7 @@ router.post(
            RETURNING *`,
           [req.body.paid_date, req.user.id]
         );
-        await client.query(
-          `INSERT INTO public_health_period_entries (period_id, participant_id, level, active, amount)
-           SELECT $1, p.id, COALESCE(l.level, 'LV1'), (COALESCE(l.level, 'LV1') <> 'LV0'), COALESCE(t.monthly_amount, 0)
-             FROM public_health_participants p
-             LEFT JOIN LATERAL (
-               SELECT level
-                 FROM public_health_participant_levels
-                WHERE participant_id = p.id
-                  AND effective_to IS NULL
-                ORDER BY effective_from DESC
-                LIMIT 1
-             ) l ON TRUE
-             LEFT JOIN public_health_tiers t ON t.code = COALESCE(l.level, 'LV1')
-            WHERE p.status = 'active'`,
-          [rows[0].id]
-        );
+        await writeEntries(client, rows[0].id);
         return rows[0];
       });
       await recordAudit({
@@ -422,6 +436,40 @@ router.post(
       console.error('Failed to create public health pay period', err);
       res.status(500).json({ message: 'Failed to create pay period.' });
     }
+  }
+);
+
+// Brings a draft up to date with current levels, amounts and participants,
+// keeping anyone the officer had unticked left out.
+router.post(
+  '/pay-periods/:id/refresh',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [param('id').isUUID()],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const outcome = await withTransaction(pool, async (client) => {
+      const { rows: [period] } = await client.query('SELECT * FROM public_health_pay_periods WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!period) throw notFound('Pay period not found.');
+      if (period.status !== 'draft') throw new ServiceError(400, 'Only a draft pay run can be updated.');
+      const totals = async () => (await client.query(
+        `SELECT count(*) FILTER (WHERE active AND amount > 0)::int AS paid, COALESCE(sum(amount) FILTER (WHERE active), 0) AS total
+           FROM public_health_period_entries WHERE period_id = $1`, [period.id])).rows[0];
+      const before = await totals();
+      const { rows: unticked } = await client.query(
+        `SELECT participant_id FROM public_health_period_entries WHERE period_id = $1 AND NOT active AND level <> 'LV0'`, [period.id]);
+      await writeEntries(client, period.id, unticked.map((r) => r.participant_id));
+      await client.query('UPDATE public_health_pay_periods SET updated_at = NOW() WHERE id = $1', [period.id]);
+      return { period, before, after: await totals() };
+    });
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.period.refreshed',
+      entityType: 'public_health_pay_period',
+      entityId: outcome.period.id,
+      before: outcome.before,
+      after: outcome.after,
+    });
+    res.json({ paid: outcome.after.paid, total: Number(outcome.after.total) });
   }
 );
 

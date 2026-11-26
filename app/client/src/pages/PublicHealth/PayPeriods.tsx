@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api';
 import { useAuth } from '../../contexts/useAuth';
 import { useToast } from '../../contexts/useToast';
@@ -37,6 +38,7 @@ export function PayPeriods() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [paidDate, setPaidDate] = useState('');
 
@@ -89,6 +91,28 @@ export function PayPeriods() {
       addToast((err as Error)?.message || 'Failed to save pay period.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Re-reads current levels, amounts and participants into a draft. Unsaved
+  // ticks are saved first so the refresh keeps them.
+  const refreshAmounts = async () => {
+    if (!selected) return;
+    setRefreshing(true);
+    try {
+      if (dirty) {
+        await apiClient.put(`/public-health/pay-periods/${selected.id}/entries`, {
+          entries: entries.map((e) => ({ participant_id: e.participant_id, active: e.active })),
+        });
+      }
+      const result = await apiClient.post<{ paid: number; total: number }>(`/public-health/pay-periods/${selected.id}/refresh`);
+      addToast(`Updated: ${result.paid} paid, $${result.total.toFixed(2)} total.`, 'success');
+      await openPeriod(selected);
+      await loadPeriods();
+    } catch (err) {
+      addToast((err as Error)?.message || 'The pay run could not be updated.', 'error');
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -177,6 +201,8 @@ export function PayPeriods() {
     const activeEntries = entries.filter((e) => e.active && Number(e.amount) > 0);
     const activeCount = activeEntries.length;
     const unpayable = activeEntries.filter((e) => e.bank_ready === false);
+    const unpriced = LEVELS.filter((lvl) => lvl !== 'LV0' && entries.some((e) => e.active && e.level === lvl && Number(e.amount) <= 0));
+    const isDraft = selected.status === 'draft';
     const total = activeEntries.reduce((sum, e) => sum + Number(e.amount), 0);
 
     const byLevel: Record<string, { count: number; amount: number }> = {};
@@ -213,6 +239,7 @@ export function PayPeriods() {
             <div className="flex flex-wrap gap-2">
               <button onClick={() => setSelected(null)} className="toolbar-button">Back</button>
               <button onClick={saveEntries} disabled={!dirty || saving} className="toolbar-button">Save changes</button>
+              {isDraft && <button onClick={refreshAmounts} disabled={refreshing} className="toolbar-button">{refreshing ? 'Updating…' : 'Update amounts'}</button>}
               <button onClick={handlePrintSummary} className="toolbar-button">Print Summary</button>
               <button onClick={generateAba} disabled={generating || selected.status !== 'draft'} className="toolbar-button wellness-primary">
                 {generating ? 'Generating…' : 'Generate ABA'}
@@ -221,10 +248,14 @@ export function PayPeriods() {
           </div>
         </section>
 
+        {isDraft && unpriced.length > 0 && (
+          <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <span className="font-semibold">No allowance set for {unpriced.join(', ')}.</span> Set it in <Link to="/fit-for-duty/settings" className="font-semibold underline">Settings</Link>, then update amounts.
+          </div>
+        )}
         {unpayable.length > 0 && (
           <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
-            <p className="font-semibold">Bank details incomplete for {unpayable.length} included participant{unpayable.length === 1 ? '' : 's'}</p>
-            <p className="mt-0.5">{unpayable.map((e) => e.full_name).join(', ')}. Fix their details on the Participants page, or untick them, before generating the ABA.</p>
+            <span className="font-semibold">Bank details incomplete:</span> {unpayable.map((e) => e.full_name).join(', ')}
           </div>
         )}
 
@@ -276,7 +307,7 @@ export function PayPeriods() {
 
         <section className="app-panel p-6">
           <h2 className="text-lg font-semibold text-gray-900">Allowance Schedule</h2>
-          <p className="text-sm text-gray-500">Tick a participant to include them this pay run. Levels and amounts are as they were when this pay run was created; a later level change applies from the next pay run.</p>
+          <p className="text-sm text-gray-500">Tick a participant to include them this pay run. Level is set on the Participants page.</p>
           {detailLoading ? (
             <LoadingState label="Loading schedule…" />
           ) : (
@@ -408,7 +439,7 @@ export function PayPeriods() {
               <label className="block text-sm font-medium text-gray-700">Paid date (value date)
                 <input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" />
               </label>
-              <p className="text-xs text-gray-500">Paid from CBA-RON ({HEADER_PRESETS['CBA-RON'].trace_bsb} {HEADER_PRESETS['CBA-RON'].trace_acct}). Description: ALLOW-HEALTH. Everyone active is included at their current level and that level's fortnightly allowance.</p>
+              <p className="text-xs text-gray-500">Paid from CBA-RON ({HEADER_PRESETS['CBA-RON'].trace_bsb} {HEADER_PRESETS['CBA-RON'].trace_acct}). Description: ALLOW-HEALTH.</p>
             </div>
             <ModalActions>
               <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>Cancel</Button>

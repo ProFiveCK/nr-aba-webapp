@@ -37,12 +37,13 @@ export function AbaWorkflow() {
 
   return (
     <Routes>
-      <Route index element={<Navigate to={fallback} replace />} />
+      {/* Absolute: a relative target under the catch-all resolves beneath the bad address and loops. */}
+      <Route index element={<Navigate to={`/aba/${fallback}`} replace />} />
       {has('generator') && <Route path="generator" element={<Generator />} />}
       {has('my-batches') && <Route path="my-batches" element={<MyBatches />} />}
       {has('reader') && <Route path="reader" element={<Reader onSwitchToGenerator={() => navigate('/aba/generator')} />} />}
       {has('reviewer') && <Route path="reviewer" element={<Reviewer onSwitchToReader={() => navigate('/aba/reader')} />} />}
-      <Route path="*" element={<Navigate to={fallback} replace />} />
+      <Route path="*" element={<Navigate to={`/aba/${fallback}`} replace />} />
     </Routes>
   );
 }

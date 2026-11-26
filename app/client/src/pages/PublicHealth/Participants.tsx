@@ -1,78 +1,73 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertTriangle, CalendarClock, ChevronRight, CreditCard, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
-import { useConfirm } from '../../contexts/useConfirm';
-import { Button, EmptyState, LoadingState, Modal, ModalActions, Pager } from '../../components/Ui';
+import { EmptyState, LoadingState, Pager } from '../../components/Ui';
+import { SortHeader } from '../../components/SortHeader';
 import { usePagination } from '../../lib/usePagination';
-import { parseCsvRows, formatBSB } from '../../lib/utils';
-import { printReport } from '../../lib/print';
+import { compareCells, useTableSort } from '../../lib/tableSort';
+import { formatDate, todayIsoDate } from '../../lib/date';
+import { parseCsvRows } from '../../lib/utils';
+import { printReport, escapeHtml } from '../../lib/print';
+import { CHECK_IN_STATUS_TEXT, LEVELS, formatBsbInput, money, useFitForDutyAccess } from '../../features/public-health/format';
+import { LevelBadge } from './fields';
+import { ParticipantForm } from './ParticipantForm';
+import { LevelForm } from './LevelForm';
 import type { PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
 
-interface FormState {
-  full_name: string;
-  bank_bsb: string;
-  bank_account: string;
-  bank_account_name: string;
-  village: string;
-  external_ref: string;
-}
+type Focus = 'all' | 'ready' | 'checkin' | 'nogoals' | 'bank';
+type SortKey = 'full_name' | 'village' | 'current_level' | 'last_assessed_on' | 'goals' | 'status';
 
-const EMPTY_FORM: FormState = {
-  full_name: '',
-  bank_bsb: '',
-  bank_account: '',
-  bank_account_name: '',
-  village: '',
-  external_ref: '',
+const FOCUS_LABEL: Record<Focus, string> = {
+  all: 'Everyone',
+  ready: 'Ready to move up',
+  checkin: 'Check-in due',
+  nogoals: 'No goals set',
+  bank: 'Bank details missing',
 };
 
-const LEVELS: PublicHealthTierCode[] = ['LV0', 'LV1', 'LV2', 'LV3'];
-
-type SortKey = 'full_name' | 'village' | 'current_level' | 'status' | 'created_at';
-
-function formatBsbInput(value: string): string {
-  const digits = value.replace(/[^0-9]/g, '').slice(0, 6);
-  if (digits.length <= 3) return digits;
-  return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+function matchesFocus(p: PublicHealthParticipant, focus: Focus) {
+  switch (focus) {
+    case 'ready': return Boolean(p.ready_level);
+    case 'checkin': return p.check_in_status !== 'ok';
+    case 'nogoals': return p.goals_open === 0 && p.current_level !== 'LV3';
+    case 'bank': return !p.bank_ready;
+    default: return true;
+  }
 }
 
-function esc(value: string | null | undefined): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/**
+ * Picks a CSV column by its heading. Exact names win over partial matches,
+ * so "Account name" is never read as the account number.
+ */
+function columnIndex(header: string[], exact: string[], partial: string[] = [], exclude: string[] = []) {
+  const found = header.findIndex((c) => exact.includes(c));
+  if (found >= 0) return found;
+  return header.findIndex((c) => partial.some((k) => c.includes(k)) && !exclude.some((k) => c.includes(k)));
 }
 
 export function Participants() {
   const { addToast } = useToast();
-  const { confirm } = useConfirm();
+  const navigate = useNavigate();
+  const { isManager } = useFitForDutyAccess();
   const [participants, setParticipants] = useState<PublicHealthParticipant[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
   const [levelFilter, setLevelFilter] = useState<'all' | PublicHealthTierCode>('all');
-  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'full_name', dir: 'asc' });
-
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<PublicHealthParticipant | null>(null);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
-
-  const [levelOpen, setLevelOpen] = useState(false);
-  const [levelParticipant, setLevelParticipant] = useState<PublicHealthParticipant | null>(null);
-  const [levelForm, setLevelForm] = useState<{ level: PublicHealthTierCode; reason: string }>({ level: 'LV1', reason: '' });
-  const [savingLevel, setSavingLevel] = useState(false);
-
+  const [focus, setFocus] = useState<Focus>('all');
+  const { sort, toggle } = useTableSort<SortKey>({ key: 'full_name', direction: 'asc' });
+  const [adding, setAdding] = useState(false);
+  const [levelFor, setLevelFor] = useState<PublicHealthParticipant | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
     setLoading(true);
     setError('');
     try {
-      const rows = await apiClient.get<PublicHealthParticipant[]>('/public-health/participants');
-      setParticipants(rows || []);
+      setParticipants(await apiClient.get<PublicHealthParticipant[]>('/public-health/participants') || []);
     } catch (err) {
       setError((err as Error)?.message || 'Failed to load participants.');
     } finally {
@@ -84,178 +79,89 @@ export function Participants() {
     load();
   }, []);
 
+  const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
+  const counts = useMemo(() => ({
+    ready: active.filter((p) => matchesFocus(p, 'ready')).length,
+    checkin: active.filter((p) => matchesFocus(p, 'checkin')).length,
+    nogoals: active.filter((p) => matchesFocus(p, 'nogoals')).length,
+    bank: active.filter((p) => matchesFocus(p, 'bank')).length,
+    cost: active.reduce((sum, p) => sum + p.allowance, 0),
+    byLevel: Object.fromEntries(LEVELS.map((l) => [l, active.filter((p) => p.current_level === l).length])) as Record<PublicHealthTierCode, number>,
+  }), [active]);
+
   const filtered = useMemo(() => {
-    let list = participants;
-    if (statusFilter !== 'all') list = list.filter((p) => p.status === statusFilter);
-    if (levelFilter !== 'all') list = list.filter((p) => (p.current_level || 'LV1') === levelFilter);
     const term = search.trim().toLowerCase();
-    if (term) {
-      list = list.filter((p) =>
-        `${p.full_name} ${p.village || ''} ${p.bank_account_name || ''} ${p.external_ref || ''}`.toLowerCase().includes(term)
-      );
-    }
-    return [...list].sort((a, b) => {
-      const av = a[sort.key] ?? '';
-      const bv = b[sort.key] ?? '';
-      const cmp = String(av).localeCompare(String(bv));
-      return sort.dir === 'asc' ? cmp : -cmp;
-    });
-  }, [participants, search, statusFilter, levelFilter, sort]);
-  // Sorting covers the whole list; only the rows shown are paged.
-  const participantPages = usePagination(filtered, `${search}|${statusFilter}|${levelFilter}`);
-
-  const stats = useMemo(() => {
-    const s = { total: participants.length, active: 0, inactive: 0, LV0: 0, LV1: 0, LV2: 0, LV3: 0 };
-    for (const p of participants) {
-      if (p.status === 'active') s.active += 1;
-      else s.inactive += 1;
-      const lvl = p.current_level || 'LV1';
-      if (lvl === 'LV0') s.LV0 += 1;
-      else if (lvl === 'LV1') s.LV1 += 1;
-      else if (lvl === 'LV2') s.LV2 += 1;
-      else if (lvl === 'LV3') s.LV3 += 1;
-    }
-    return s;
-  }, [participants]);
-
-  const toggleSort = (key: SortKey) => {
-    setSort((prev) => (prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }));
-  };
-
-  const openCreate = () => {
-    setEditing(null);
-    setForm(EMPTY_FORM);
-    setModalOpen(true);
-  };
-
-  const openEdit = (p: PublicHealthParticipant) => {
-    setEditing(p);
-    setForm({
-      full_name: p.full_name,
-      bank_bsb: p.bank_bsb || '',
-      bank_account: p.bank_account || '',
-      bank_account_name: p.bank_account_name || '',
-      village: p.village || '',
-      external_ref: p.external_ref || '',
-    });
-    setModalOpen(true);
-  };
-
-  const save = async () => {
-    if (!form.full_name.trim()) {
-      addToast('Full name is required.', 'error');
-      return;
-    }
-    setSaving(true);
-    try {
-      const payload = {
-        full_name: form.full_name.trim(),
-        bank_bsb: form.bank_bsb || null,
-        bank_account: form.bank_account || null,
-        bank_account_name: form.bank_account_name || null,
-        village: form.village.trim() || null,
-        external_ref: form.external_ref || null,
-      };
-      if (editing) {
-        await apiClient.patch(`/public-health/participants/${editing.id}`, payload);
-        addToast('Participant updated.', 'success');
-      } else {
-        await apiClient.post('/public-health/participants', payload);
-        addToast('Participant added.', 'success');
-      }
-      setModalOpen(false);
-      await load();
-    } catch (err) {
-      addToast((err as Error)?.message || 'Failed to save participant.', 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const deactivate = async (p: PublicHealthParticipant) => {
-    if (!(await confirm({ message: `Deactivate ${p.full_name}?`, confirmLabel: 'Deactivate', tone: 'danger' }))) return;
-    try {
-      await apiClient.delete(`/public-health/participants/${p.id}`);
-      addToast('Participant deactivated.', 'success');
-      await load();
-    } catch (err) {
-      addToast((err as Error)?.message || 'Failed to deactivate participant.', 'error');
-    }
-  };
-
-  const openLevel = (p: PublicHealthParticipant) => {
-    setLevelParticipant(p);
-    setLevelForm({ level: (p.current_level as PublicHealthTierCode) || 'LV1', reason: '' });
-    setLevelOpen(true);
-  };
-
-  const saveLevel = async () => {
-    if (!levelParticipant) return;
-    if (!levelForm.reason.trim()) {
-      addToast('A reason for the level change is required.', 'error');
-      return;
-    }
-    setSavingLevel(true);
-    try {
-      await apiClient.patch(`/public-health/participants/${levelParticipant.id}/level`, {
-        level: levelForm.level,
-        reason: levelForm.reason.trim(),
-      });
-      addToast('Participant level updated.', 'success');
-      setLevelOpen(false);
-      await load();
-    } catch (err) {
-      addToast((err as Error)?.message || 'Failed to change level.', 'error');
-    } finally {
-      setSavingLevel(false);
-    }
-  };
+    const list = participants.filter((p) =>
+      (statusFilter === 'all' || p.status === statusFilter)
+      && (levelFilter === 'all' || p.current_level === levelFilter)
+      && matchesFocus(p, focus)
+      && (!term || `${p.full_name} ${p.village || ''} ${p.workplace || ''} ${p.external_ref || ''} ${p.phone || ''}`.toLowerCase().includes(term)));
+    const value = (p: PublicHealthParticipant) => {
+      if (sort.key === 'goals') return p.ready_level ? 2 + p.goals_met : p.goals_open ? p.goals_met / p.goals_open : null;
+      if (sort.key === 'current_level') return LEVELS.indexOf(p.current_level);
+      return p[sort.key];
+    };
+    return [...list].sort((a, b) => compareCells(value(a), value(b), sort.direction) || a.full_name.localeCompare(b.full_name));
+  }, [participants, search, statusFilter, levelFilter, focus, sort]);
+  const pages = usePagination(filtered, `${search}|${statusFilter}|${levelFilter}|${focus}`);
 
   const onImportFile = async (file: File) => {
     try {
-      const text = await file.text();
-      const rows = parseCsvRows(text);
+      const rows = parseCsvRows(await file.text());
       if (!rows.length) {
-        addToast('CSV file is empty.', 'error');
+        addToast('The CSV file is empty.', 'error');
         return;
       }
-      const header = rows[0].map((c) => String(c).toLowerCase().trim());
-      const idx = (keys: string[]) => header.findIndex((c) => keys.some((k) => c.includes(k)));
-      const nameIdx = idx(['name', 'full_name', 'fullname']);
-      const bsbIdx = idx(['bsb']);
-      const acctIdx = idx(['account', 'account_number', 'account number']);
-      const titleIdx = idx(['account_name', 'account title', 'title']);
-      const villageIdx = idx(['village', 'district', 'area']);
-      const refIdx = idx(['ref', 'external_ref', 'id']);
-      const start = nameIdx >= 0 || bsbIdx >= 0 || acctIdx >= 0 ? 1 : 0;
-      const participants = rows.slice(start).map((row) => ({
-        full_name: String(nameIdx >= 0 ? row[nameIdx] : row[0] || '').trim(),
-        bank_bsb: formatBsbInput(String(bsbIdx >= 0 ? row[bsbIdx] : row[1] || '').trim()),
-        bank_account: String(acctIdx >= 0 ? row[acctIdx] : row[2] || '').trim(),
-        bank_account_name: String(titleIdx >= 0 ? row[titleIdx] : row[3] || '').trim(),
-        village: String(villageIdx >= 0 ? row[villageIdx] : '').trim(),
-        external_ref: String(refIdx >= 0 ? row[refIdx] : row[4] || '').trim(),
+      const header = rows[0].map((c) => String(c).toLowerCase().trim().replace(/[_-]+/g, ' '));
+      const nameIdx = columnIndex(header, ['name', 'full name', 'fullname'], ['name'], ['account', 'village']);
+      const bsbIdx = columnIndex(header, ['bsb'], ['bsb']);
+      const acctIdx = columnIndex(header, ['account', 'account number', 'account no', 'acct'], ['account number', 'account no'], ['name', 'title']);
+      const titleIdx = columnIndex(header, ['account name', 'account title', 'title'], ['account name', 'account title']);
+      const villageIdx = columnIndex(header, ['village', 'district', 'area'], ['village', 'district']);
+      const refIdx = columnIndex(header, ['ref', 'reference', 'external ref', 'id'], ['reference']);
+      const phoneIdx = columnIndex(header, ['phone', 'mobile', 'phone number'], ['phone', 'mobile']);
+      const workIdx = columnIndex(header, ['workplace', 'employer', 'department', 'ministry'], ['workplace', 'employer']);
+      const hasHeader = nameIdx >= 0 || bsbIdx >= 0 || acctIdx >= 0;
+      const cell = (row: string[], idx: number, fallback: number | null) => String((idx >= 0 ? row[idx] : fallback !== null && !hasHeader ? row[fallback] : '') ?? '').trim();
+      const people = rows.slice(hasHeader ? 1 : 0).map((row) => ({
+        full_name: cell(row, nameIdx, 0),
+        bank_bsb: formatBsbInput(cell(row, bsbIdx, 1)),
+        bank_account: cell(row, acctIdx, 2),
+        bank_account_name: cell(row, titleIdx, 3),
+        village: cell(row, villageIdx, null),
+        external_ref: cell(row, refIdx, 4),
+        phone: cell(row, phoneIdx, null),
+        workplace: cell(row, workIdx, null),
       })).filter((p) => p.full_name);
-      if (!participants.length) {
-        addToast('No valid participant rows found in CSV.', 'error');
+      if (!people.length) {
+        addToast('No participant rows were found in the CSV.', 'error');
         return;
       }
-      const result = await apiClient.post<{ created: number; skipped: number }>('/public-health/participants/import', { participants });
-      addToast(`Imported ${result.created} participant(s); ${result.skipped} skipped.`, 'success');
+      const result = await apiClient.post<{ created: number; skipped: number }>('/public-health/participants/import', { participants: people });
+      addToast(`Imported ${result.created} participant(s); ${result.skipped} skipped (blank name or reference already on file).`, 'success');
       await load();
     } catch (err) {
-      addToast((err as Error)?.message || 'Failed to import CSV.', 'error');
+      addToast((err as Error)?.message || 'The CSV could not be imported.', 'error');
     } finally {
       if (fileRef.current) fileRef.current.value = '';
     }
   };
 
   const handlePrint = () => {
-    const rows = filtered.map((p) => (
-      `<tr><td>${esc(p.full_name)}</td><td>${esc(p.village)}</td><td>${p.current_level || 'LV1'}</td><td>${esc(p.bank_bsb)}</td><td>${esc(p.bank_account)}</td><td>${p.status}</td></tr>`
-    )).join('');
-    const body = `<h1>Fit for Duty Participants</h1><div class="meta">${filtered.length} participants · ${new Date().toLocaleString()}</div><table><thead><tr><th>Name</th><th>Village</th><th>Level</th><th>BSB</th><th>Account</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
-    printReport('Fit for Duty Participants', body);
+    const e = (v: unknown) => escapeHtml(String(v ?? ''));
+    const rows = filtered.map((p) => `<tr><td>${e(p.full_name)}${p.external_ref ? `<div style="color:#6b7280;font-size:10px">${e(p.external_ref)}</div>` : ''}</td>`
+      + `<td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
+      + `<td>${formatDate(p.last_assessed_on)}</td><td>${p.goals_open ? `${p.goals_met} of ${p.goals_open}` : '—'}</td>`
+      + (isManager ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
+      + `<td>${p.status}</td></tr>`).join('');
+    const scope = [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
+    const body = `<h1>Fit for Duty participants</h1><div class="meta">${filtered.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
+      + `<table><thead><tr><th>Name</th><th>Village</th><th>Level</th><th>Last check-in</th><th>Goals met</th>${isManager ? '<th>Bank account</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+    printReport('Fit for Duty participants', body);
+  };
+
+  const replace = (record: PublicHealthParticipant) => {
+    setParticipants((prev) => (prev.some((p) => p.id === record.id) ? prev.map((p) => (p.id === record.id ? record : p)) : [...prev, record]));
   };
 
   return (
@@ -264,223 +170,193 @@ export function Participants() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="wellness-section-title">Participants</h2>
-            <p className="wellness-section-subtitle">Manage recipients, bank details and allowance levels.</p>
+            <p className="wellness-section-subtitle">
+              {isManager ? 'Health records, goals, levels and allowance details.' : 'Health records and goals. Open a participant to record a check-in.'}
+            </p>
           </div>
-          <button onClick={openCreate} className="toolbar-button wellness-primary self-start">Add participant</button>
+          <div className="flex flex-wrap gap-2 self-start">
+            <button onClick={handlePrint} className="toolbar-button">Print list</button>
+            {isManager && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
+            {isManager && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Add participant</button>}
+            <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
+          </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-3 gap-2 sm:grid-cols-4 sm:gap-3 lg:grid-cols-7">
-          <Stat label="Total" value={stats.total} />
-          <Stat label="Active" value={stats.active} tone="emerald" />
-          <Stat label="Inactive" value={stats.inactive} tone="zinc" />
-          <Stat label="LV0" value={stats.LV0} tone="zinc" />
-          <Stat label="LV1" value={stats.LV1} tone="teal" />
-          <Stat label="LV2" value={stats.LV2} tone="blue" />
-          <Stat label="LV3" value={stats.LV3} tone="purple" />
+        <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${isManager ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+          <FocusTile label="Active" value={active.length} detail={LEVELS.map((l) => `${l} ${counts.byLevel[l]}`).join(' · ')} selected={focus === 'all'} onClick={() => setFocus('all')} />
+          <FocusTile label="Ready to move up" value={counts.ready} icon={<TrendingUp size={16} aria-hidden="true" />} tone={counts.ready ? 'good' : undefined} selected={focus === 'ready'} onClick={() => setFocus(focus === 'ready' ? 'all' : 'ready')} />
+          <FocusTile label="Check-in due" value={counts.checkin} detail="Overdue or never checked in" icon={<CalendarClock size={16} aria-hidden="true" />} tone={counts.checkin ? 'warn' : undefined} selected={focus === 'checkin'} onClick={() => setFocus(focus === 'checkin' ? 'all' : 'checkin')} />
+          <FocusTile label="No goals set" value={counts.nogoals} selected={focus === 'nogoals'} onClick={() => setFocus(focus === 'nogoals' ? 'all' : 'nogoals')} />
+          {isManager && (
+            <FocusTile label="Bank details missing" value={counts.bank} detail={`Allowance ${money(counts.cost)} / fortnight`} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => setFocus(focus === 'bank' ? 'all' : 'bank')} />
+          )}
         </div>
 
         <div className="wellness-filterbar mt-4 border-t border-gray-200">
-            <input
-              type="search"
-              aria-label="Search participants"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, village, account"
-              className="wellness-input min-w-0 flex-1 sm:max-w-xs"
-            />
-            <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="wellness-input">
-              <option value="all">All statuses</option>
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
-            </select>
-            <select aria-label="Filter by level" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value as typeof levelFilter)} className="wellness-input">
-              <option value="all">All levels</option>
-              {LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
-            </select>
-            <button onClick={handlePrint} className="toolbar-button">Print report</button>
-            <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>
-            <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
+          <input
+            type="search"
+            aria-label="Search participants"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name, village, workplace, reference"
+            className="wellness-input min-w-0 flex-1 sm:max-w-sm"
+          />
+          <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="wellness-input">
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+            <option value="all">All statuses</option>
+          </select>
+          <select aria-label="Filter by level" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value as typeof levelFilter)} className="wellness-input">
+            <option value="all">All levels</option>
+            {LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+          </select>
+          {focus !== 'all' && (
+            <button onClick={() => setFocus('all')} className="inline-flex items-center gap-1 rounded-full bg-[#eef3fb] px-3 py-1.5 text-xs font-semibold text-brand hover:bg-[#dbe4f3]">
+              {FOCUS_LABEL[focus]} <span aria-hidden="true">×</span><span className="sr-only">Clear this filter</span>
+            </button>
+          )}
+          <span className="ml-auto text-xs text-gray-500">{filtered.length} shown</span>
         </div>
 
         {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
-        <div className="data-table-wrap mt-2 hidden sm:block">
-          <div className="data-table-scroll max-h-[600px]">
+        <div className="data-table-wrap mt-2 hidden md:block">
+          <div className="data-table-scroll relative max-h-[640px]">
             <table className="data-table">
               <thead>
                 <tr>
-                  <SortTh label="Name" active={sort.key === 'full_name'} dir={sort.dir} onClick={() => toggleSort('full_name')} />
-                  <SortTh label="Village" active={sort.key === 'village'} dir={sort.dir} onClick={() => toggleSort('village')} />
-                  <SortTh label="Level" active={sort.key === 'current_level'} dir={sort.dir} onClick={() => toggleSort('current_level')} />
-                  <th className="px-3 py-2">BSB</th>
-                  <th className="px-3 py-2">Account</th>
-                  <SortTh label="Status" active={sort.key === 'status'} dir={sort.dir} onClick={() => toggleSort('status')} />
-                  <th className="px-3 py-2 text-right">Actions</th>
+                  <SortHeader label="Participant" sortKey="full_name" sort={sort} onSort={toggle} defaultDirection="asc" className="px-3 py-2" />
+                  <SortHeader label="Level" sortKey="current_level" sort={sort} onSort={toggle} className="px-3 py-2" />
+                  <SortHeader label="Last check-in" sortKey="last_assessed_on" sort={sort} onSort={toggle} className="px-3 py-2" />
+                  <SortHeader label="Goals" sortKey="goals" sort={sort} onSort={toggle} className="px-3 py-2" />
+                  {isManager && <th className="px-3 py-2">Bank</th>}
+                  <SortHeader label="Status" sortKey="status" sort={sort} onSort={toggle} defaultDirection="asc" className="px-3 py-2" />
+                  <th className="px-3 py-2"><span className="sr-only">Open</span></th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
                   <tr><td colSpan={7}><LoadingState label="Loading participants…" /></td></tr>
                 ) : filtered.length === 0 ? (
-                  <tr><td colSpan={7}><EmptyState title="No participants match your filters." detail="Adjust the search or filters, or add a participant." /></td></tr>
-                ) : (
-                  participantPages.pageRows.map((p) => (
-                    <tr key={p.id}>
-                      <td className="px-3 py-2 font-medium text-gray-900">{p.full_name}</td>
-                      <td className="px-3 py-2 text-gray-700">{p.village || '—'}</td>
-                      <td className="px-3 py-2">
+                  <tr><td colSpan={7}><EmptyState title={participants.length ? 'No participants match these filters.' : 'No participants yet.'} detail={participants.length ? 'Clear the search or filters.' : isManager ? 'Add a participant or import a CSV to begin.' : 'An officer adds participants.'} /></td></tr>
+                ) : pages.pageRows.map((p) => (
+                  <tr key={p.id} className="cursor-pointer hover:bg-[#f5f8fc]" onClick={() => navigate(`/fit-for-duty/participants/${p.id}`)}>
+                    <td className="px-3 py-2">
+                      <Link to={`/fit-for-duty/participants/${p.id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
+                      <div className="text-xs text-gray-500">{[p.village, p.workplace, p.external_ref].filter(Boolean).join(' · ') || '—'}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      {isManager ? (
                         <button
-                          onClick={() => openLevel(p)}
-                          title={`Change level (currently ${p.current_level || 'LV1'})`}
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold transition ${levelClass(p.current_level)} hover:ring-2 hover:ring-amber-300`}
+                          onClick={(e) => { e.stopPropagation(); setLevelFor(p); }}
+                          title={`Change level (currently ${p.current_level})`}
+                          className="rounded-full hover:ring-2 hover:ring-brand/30 focus-visible:ring-2 focus-visible:ring-brand/40"
                         >
-                          {p.current_level || 'LV1'}
-                          <span aria-hidden className="opacity-60">▾</span>
+                          <LevelBadge level={p.current_level} />
                         </button>
-                      </td>
-                      <td className="px-3 py-2 font-mono">{p.bank_bsb ? formatBSB(p.bank_bsb) : '—'}</td>
-                      <td className="px-3 py-2 font-mono">{p.bank_account || '—'}</td>
+                      ) : <LevelBadge level={p.current_level} />}
+                      {isManager && <div className="mt-0.5 text-xs tabular-nums text-gray-500">{p.current_level === 'LV0' ? 'No payment' : `${money(p.allowance)} / fn`}</div>}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="tabular-nums text-gray-800">{formatDate(p.last_assessed_on)}</div>
+                      <CheckInStatus participant={p} />
+                    </td>
+                    <td className="px-3 py-2"><GoalSummary participant={p} /></td>
+                    {isManager && (
                       <td className="px-3 py-2">
-                        <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-600'}`}>{p.status}</span>
+                        {p.bank_ready
+                          ? <span className="text-xs text-gray-600">On file</span>
+                          : <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Missing</span>}
                       </td>
-                      <td className="px-3 py-2 text-right whitespace-nowrap">
-                        <button onClick={() => openLevel(p)} className="wellness-row-action">Change level</button>
-                        <button onClick={() => openEdit(p)} className="wellness-row-action ml-1">Edit</button>
-                        <button onClick={() => deactivate(p)} className="wellness-row-action ml-1 text-rose-700">Deactivate</button>
-                      </td>
-                    </tr>
-                  ))
-                )}
+                    )}
+                    <td className="px-3 py-2">
+                      <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-600'}`}>{p.status}</span>
+                    </td>
+                    <td className="px-3 py-2 text-right text-gray-400"><ChevronRight size={18} aria-hidden="true" /></td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
         </div>
-        <div className="mt-2 space-y-2 sm:hidden">
+
+        <div className="mt-2 space-y-2 md:hidden">
           {loading ? <LoadingState label="Loading participants…" /> : filtered.length === 0 ? (
-            <EmptyState title="No participants match your filters." detail="Adjust the filters or add a participant." />
-          ) : participantPages.pageRows.map((p) => (
-            <article key={p.id} className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+            <EmptyState title="No participants match these filters." detail="Clear the search or filters." />
+          ) : pages.pageRows.map((p) => (
+            <Link key={p.id} to={`/fit-for-duty/participants/${p.id}`} className="block rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm active:bg-gray-50">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate font-semibold text-gray-900">{p.full_name}</h3>
-                  <p className="mt-0.5 text-xs text-gray-500">{p.village || 'Village not set'}</p>
+                  <p className="mt-0.5 text-xs text-gray-500">{[p.village, p.workplace].filter(Boolean).join(' · ') || 'Village not set'}</p>
                 </div>
-                <span className={`rounded-full px-2 py-1 text-xs font-semibold ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-600'}`}>{p.status}</span>
+                <LevelBadge level={p.current_level} />
               </div>
-              <div className="mt-3 flex items-center justify-between border-y border-gray-100 py-2.5 text-sm">
-                <span className="text-gray-500">Allowance level</span>
-                <button onClick={() => openLevel(p)} className={`rounded-full px-2.5 py-1 text-xs font-bold ${levelClass(p.current_level)}`}>{p.current_level || 'LV1'} ▾</button>
+              <div className="mt-3 grid grid-cols-2 gap-2 border-t border-gray-100 pt-2.5 text-xs">
+                <div><span className="text-gray-500">Last check-in</span><div className="font-medium text-gray-800">{formatDate(p.last_assessed_on)}</div><CheckInStatus participant={p} /></div>
+                <div><span className="text-gray-500">Goals</span><GoalSummary participant={p} /></div>
               </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button onClick={() => openEdit(p)} className="wellness-row-action flex-1">Edit details</button>
-                <button onClick={() => deactivate(p)} className="wellness-row-action text-rose-700">Deactivate</button>
-              </div>
-            </article>
+              {isManager && !p.bank_ready && <p className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Bank details missing</p>}
+            </Link>
           ))}
         </div>
-        <Pager {...participantPages} />
+        <Pager {...pages} />
       </section>
 
-      {modalOpen && (
-        <Modal title={editing ? 'Edit participant' : 'Add participant'} onClose={() => setModalOpen(false)} closeDisabled={saving} closeLabel="Close participant form" size="lg">
-            <div className="space-y-3">
-              <Field label="Full name *">
-                <input value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="e.g. Jane Doe" />
-              </Field>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Village">
-                  <input value={form.village} onChange={(e) => setForm({ ...form, village: e.target.value })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="e.g. Aiwo" />
-                </Field>
-                <Field label="BSB">
-                  <input value={form.bank_bsb} onChange={(e) => setForm({ ...form, bank_bsb: formatBsbInput(e.target.value) })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="000-000" maxLength={7} />
-                </Field>
-              </div>
-              <Field label="Account number">
-                <input value={form.bank_account} onChange={(e) => setForm({ ...form, bank_account: e.target.value })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="12345678" />
-              </Field>
-              <Field label="Account name">
-                <input value={form.bank_account_name} onChange={(e) => setForm({ ...form, bank_account_name: e.target.value })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="Account holder" />
-              </Field>
-              <Field label="External reference">
-                <input value={form.external_ref} onChange={(e) => setForm({ ...form, external_ref: e.target.value })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="Optional identifier" />
-              </Field>
-            </div>
-            <ModalActions>
-              <Button variant="secondary" onClick={() => setModalOpen(false)} disabled={saving}>Cancel</Button>
-              <Button onClick={save} loading={saving}>{saving ? 'Saving…' : 'Save'}</Button>
-            </ModalActions>
-        </Modal>
+      {adding && (
+        <ParticipantForm
+          participant={null}
+          onClose={() => setAdding(false)}
+          onSaved={(record) => navigate(`/fit-for-duty/participants/${record.id}`)}
+        />
       )}
-
-      {levelOpen && levelParticipant && (
-        <Modal
-          title="Change level"
-          description={<>Current level: <span className="font-medium">{levelParticipant.current_level || 'LV1'}</span></>}
-          onClose={() => setLevelOpen(false)}
-          closeDisabled={savingLevel}
-          closeLabel="Close level form"
-        >
-            <div className="space-y-3">
-              <Field label="New level">
-                <select value={levelForm.level} onChange={(e) => setLevelForm({ ...levelForm, level: e.target.value as PublicHealthTierCode })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
-                  {LEVELS.map((l) => <option key={l} value={l}>{l}{l === 'LV0' ? ' (no payment)' : ''}</option>)}
-                </select>
-              </Field>
-              <Field label="Reason for change *">
-                <textarea rows={3} value={levelForm.reason} onChange={(e) => setLevelForm({ ...levelForm, reason: e.target.value })} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" placeholder="e.g. Met milestone 2" />
-              </Field>
-            </div>
-            <ModalActions>
-              <Button variant="secondary" onClick={() => setLevelOpen(false)} disabled={savingLevel}>Cancel</Button>
-              <Button onClick={saveLevel} loading={savingLevel}>{savingLevel ? 'Saving…' : 'Save level'}</Button>
-            </ModalActions>
-        </Modal>
-      )}
+      {levelFor && <LevelForm participant={levelFor} onClose={() => setLevelFor(null)} onSaved={replace} />}
     </div>
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone?: string }) {
-  const tones: Record<string, string> = {
-    emerald: 'text-emerald-700',
-    zinc: 'text-gray-700',
-    teal: 'text-teal-700',
-    blue: 'text-blue-700',
-    purple: 'text-purple-700',
-  };
+function FocusTile({ label, value, detail, icon, tone, selected, onClick }: {
+  label: string;
+  value: number;
+  detail?: string;
+  icon?: React.ReactNode;
+  tone?: 'good' | 'warn' | 'bad';
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const ink = tone === 'good' ? 'text-emerald-700' : tone === 'warn' ? 'text-amber-700' : tone === 'bad' ? 'text-rose-700' : 'text-gray-900';
   return (
-    <div className="wellness-stat">
-      <div className="wellness-stat-label">{label}</div>
-      <div className={`wellness-stat-value ${tones[tone || ''] || 'text-gray-900'}`}>{value}</div>
-    </div>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      className={`wellness-stat text-left transition hover:border-[#9bb5dc] ${selected ? 'border-brand! bg-[#eef3fb]! ring-1 ring-brand' : ''}`}
+    >
+      <div className="wellness-stat-label flex items-center gap-1.5"><span className={ink}>{icon}</span>{label}</div>
+      <div className={`wellness-stat-value ${ink}`}>{value}</div>
+      {detail && <div className="mt-0.5 truncate text-xs text-gray-500">{detail}</div>}
+    </button>
   );
 }
 
-function SortTh({ label, active, dir, onClick }: { label: string; active: boolean; dir: 'asc' | 'desc'; onClick: () => void }) {
-  return (
-    <th className="px-3 py-2">
-      <button onClick={onClick} className="inline-flex items-center gap-1 font-semibold uppercase tracking-wide hover:text-teal-700">
-        {label}
-        <span className="text-xs text-gray-400">{active ? (dir === 'asc' ? '▲' : '▼') : '↕'}</span>
-      </button>
-    </th>
-  );
-}
-
-function levelClass(level?: string) {
-  switch (level) {
-    case 'LV0': return 'bg-gray-100 text-gray-600';
-    case 'LV1': return 'bg-teal-50 text-teal-700';
-    case 'LV2': return 'bg-blue-50 text-blue-700';
-    case 'LV3': return 'bg-purple-50 text-purple-700';
-    default: return 'bg-teal-50 text-teal-700';
+function CheckInStatus({ participant: p }: { participant: PublicHealthParticipant }) {
+  if (p.check_in_status === 'overdue') {
+    return <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"><CalendarClock size={13} aria-hidden="true" />Overdue since {formatDate(p.next_due_on)}</span>;
   }
+  if (p.check_in_status === 'none') return <span className="text-xs font-medium text-amber-700">{CHECK_IN_STATUS_TEXT.none}</span>;
+  return <span className="text-xs text-gray-500">{p.next_due_on ? `Next ${formatDate(p.next_due_on)}` : `${p.assessment_count} check-in${p.assessment_count === 1 ? '' : 's'}`}</span>;
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function GoalSummary({ participant: p }: { participant: PublicHealthParticipant }) {
+  if (p.ready_level) {
+    return <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800 ring-1 ring-inset ring-emerald-200"><TrendingUp size={13} aria-hidden="true" />Ready for {p.ready_level}</span>;
+  }
+  if (!p.goals_open) return <span className="text-xs text-gray-500">{p.current_level === 'LV3' ? 'Top level' : 'No goals set'}</span>;
   return (
-    <label className="block text-sm font-medium text-gray-700">
-      {label}
-      <div className="mt-1">{children}</div>
-    </label>
+    <div className="w-32">
+      <div className="text-xs font-medium text-gray-700">{p.goals_met} of {p.goals_open} met</div>
+      <div className="mt-1 flex gap-0.5" aria-hidden="true">
+        {p.goals.map((g) => <span key={g.id} className={`h-1.5 flex-1 rounded-full ${g.met ? 'bg-emerald-600' : 'bg-[#dbe4f3]'}`} />)}
+      </div>
+    </div>
   );
 }

@@ -103,6 +103,9 @@ export const PERMISSIONS = {
   REVIEW_FOREX_TT: 'review_forex_tt',
   NOTIFY_FOREX_TT_SUBMISSIONS: 'notify_forex_tt_submissions',
   PUBLIC_HEALTH_MANAGE: 'public_health_manage',
+  // The health specialist: check-ins, measurements and goals, without bank
+  // details, levels or pay runs. The officer tick (manage) covers this too.
+  PUBLIC_HEALTH_ASSESS: 'public_health_assess',
   PUBLIC_HEALTH_REVIEW: 'public_health_review',
   ADMIN: 'admin',
   // App-level access. A single `role` column could not express someone who is
@@ -167,8 +170,9 @@ export const CAPABILITY_CATALOGUE = [
     label: 'Fit for Duty',
     capabilities: [
       { key: PERMISSIONS.PUBLIC_HEALTH_ACCESS, label: 'Open the Fit for Duty app' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants and pay periods' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review wellness batches' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants, levels and pay runs' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_ASSESS, label: 'Record health checks and goals (no bank details or pay runs)' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review Fit for Duty payment batches' },
     ],
   },
   {
@@ -262,7 +266,7 @@ export const ROLE_CAPABILITIES = {
 };
 
 // Public Health (Fit for Duty) tier codes. LV0 = demoted, no payment.
-export const PUBLIC_HEALTH_TIERS = ['LV0', 'LV1', 'LV2', 'LV3'];
+export { PUBLIC_HEALTH_TIERS } from './lib/fitForDutyRules.js';
 
 // Leave application state machine
 export const HR_LEAVE_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'];

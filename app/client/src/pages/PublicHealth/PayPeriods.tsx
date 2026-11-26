@@ -99,6 +99,11 @@ export function PayPeriods() {
       addToast('No active participants to include in the payment.', 'error');
       return;
     }
+    const unpayable = active.filter((e) => e.bank_ready === false);
+    if (unpayable.length) {
+      addToast(`Bank details are incomplete for ${unpayable.map((e) => e.full_name).join(', ')}. Fix them on the Participants page, or untick them, then generate the ABA.`, 'error');
+      return;
+    }
     setGenerating(true);
     try {
       const preset = HEADER_PRESETS['CBA-RON'];
@@ -171,6 +176,7 @@ export function PayPeriods() {
   if (selected) {
     const activeEntries = entries.filter((e) => e.active && Number(e.amount) > 0);
     const activeCount = activeEntries.length;
+    const unpayable = activeEntries.filter((e) => e.bank_ready === false);
     const total = activeEntries.reduce((sum, e) => sum + Number(e.amount), 0);
 
     const byLevel: Record<string, { count: number; amount: number }> = {};
@@ -214,6 +220,13 @@ export function PayPeriods() {
             </div>
           </div>
         </section>
+
+        {unpayable.length > 0 && (
+          <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+            <p className="font-semibold">Bank details incomplete for {unpayable.length} included participant{unpayable.length === 1 ? '' : 's'}</p>
+            <p className="mt-0.5">{unpayable.map((e) => e.full_name).join(', ')}. Fix their details on the Participants page, or untick them, before generating the ABA.</p>
+          </div>
+        )}
 
         <section className="app-panel p-6">
           <h2 className="text-lg font-semibold text-gray-900">Summary</h2>
@@ -263,7 +276,7 @@ export function PayPeriods() {
 
         <section className="app-panel p-6">
           <h2 className="text-lg font-semibold text-gray-900">Allowance Schedule</h2>
-          <p className="text-sm text-gray-500">Tick a participant to include them this pay run. Level is set on the Participants page.</p>
+          <p className="text-sm text-gray-500">Tick a participant to include them this pay run. Levels and amounts are as they were when this pay run was created; a later level change applies from the next pay run.</p>
           {detailLoading ? (
             <LoadingState label="Loading schedule…" />
           ) : (
@@ -297,7 +310,10 @@ export function PayPeriods() {
                           </td>
                           <td className="px-3 py-2 font-medium text-gray-900">{e.full_name}</td>
                           <td className="px-3 py-2 text-gray-700">{e.village || '—'}</td>
-                          <td className="px-3 py-2 font-mono">{e.bank_bsb} {e.bank_account}</td>
+                          <td className="px-3 py-2 font-mono">
+                            {e.bank_bsb} {e.bank_account}
+                            {e.bank_ready === false && <div className="font-sans text-xs font-semibold text-rose-700">Bank details incomplete</div>}
+                          </td>
                           <td className="px-3 py-2">
                             <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${levelClass(e.level)}`}>{e.level}</span>
                             {isLv0 && <span className="ml-1 text-xs text-gray-400">No payment</span>}
@@ -392,7 +408,7 @@ export function PayPeriods() {
               <label className="block text-sm font-medium text-gray-700">Paid date (value date)
                 <input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" />
               </label>
-              <p className="text-xs text-gray-500">Paid from CBA-RON ({HEADER_PRESETS['CBA-RON'].trace_bsb} {HEADER_PRESETS['CBA-RON'].trace_acct}). Description: ALLOWANCE-Health.</p>
+              <p className="text-xs text-gray-500">Paid from CBA-RON ({HEADER_PRESETS['CBA-RON'].trace_bsb} {HEADER_PRESETS['CBA-RON'].trace_acct}). Description: ALLOW-HEALTH. Everyone active is included at their current level and that level's fortnightly allowance.</p>
             </div>
             <ModalActions>
               <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>Cancel</Button>

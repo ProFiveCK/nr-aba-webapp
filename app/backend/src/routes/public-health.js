@@ -10,7 +10,7 @@ import { PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
 import { bankDetailsComplete, levelRank } from '../lib/fitForDutyRules.js';
-import { closeGoalsReachedBy, loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
+import { closeGoalsReachedBy, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings } from '../services/publicHealthRecords.js';
 import healthRecordsRouter from './public-health-records.js';
 
 const router = express.Router();
@@ -162,6 +162,36 @@ router.put(
       console.error('Failed to update public health tier', err);
       res.status(500).json({ message: 'Failed to update tier.' });
     }
+  }
+);
+
+// ===== Programme settings =====
+router.get('/settings', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
+  res.json(await loadProgrammeSettings());
+});
+
+router.put(
+  '/settings',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [body('department_code').optional({ nullable: true, checkFalsy: true }).matches(/^\d{2}$/).withMessage('The department code is two digits.')],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const before = await loadProgrammeSettings();
+    const code = req.body.department_code ? String(req.body.department_code).trim() : null;
+    await pool.query(
+      'UPDATE public_health_settings SET department_code = $1, updated_by = $2, updated_at = NOW() WHERE id = TRUE',
+      [code, req.user.id]
+    );
+    const after = await loadProgrammeSettings();
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.settings.updated',
+      entityType: 'public_health_settings',
+      entityId: 'programme',
+      before: { department_code: before.department_code },
+      after: { department_code: after.department_code },
+    });
+    res.json(after);
   }
 );
 

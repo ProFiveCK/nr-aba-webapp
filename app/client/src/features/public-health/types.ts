@@ -156,11 +156,10 @@ export interface PublicHealthPeriodEntry {
   village?: string | null;
 }
 
+/** Programme-wide settings. The department code files every pay run's ABA. */
 export interface PublicHealthSettings {
-  configured?: boolean;
-  source_bsb?: string;
-  source_account?: string;
-  source_account_name?: string;
+  department_code: string | null;
+  updated_at?: string | null;
 }
 
 export interface PublicHealthReviewItem {

@@ -7,7 +7,7 @@ import { HEADER_PRESETS } from '../../lib/constants';
 import { LEVELS, healthyRangeText } from '../../features/public-health/format';
 import { Field, INPUT, LevelBadge } from './fields';
 import { printKpiCatalogue } from './printing';
-import type { PublicHealthKpi, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
+import type { PublicHealthKpi, PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
 
 const SOURCE = HEADER_PRESETS['CBA-RON'];
 const BETTER: Record<PublicHealthKpi['direction'], string> = { lower: 'Lower is better', higher: 'Higher is better', none: 'Record only' };
@@ -19,16 +19,22 @@ export function SettingsPanel() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<PublicHealthKpi | 'new' | null>(null);
+  const [deptCode, setDeptCode] = useState('');
+  const [savedDept, setSavedDept] = useState('');
+  const [savingDept, setSavingDept] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [tierRows, kpiRows] = await Promise.all([
+      const [tierRows, kpiRows, settings] = await Promise.all([
         apiClient.get<PublicHealthTier[]>('/public-health/tiers'),
         apiClient.get<PublicHealthKpi[]>('/public-health/kpis'),
+        apiClient.get<PublicHealthSettings>('/public-health/settings'),
       ]);
       setTiers(tierRows || []);
       setKpis(kpiRows || []);
+      setDeptCode(settings?.department_code ?? '');
+      setSavedDept(settings?.department_code ?? '');
     } catch (err) {
       addToast((err as Error)?.message || 'Failed to load settings.', 'error');
     } finally {
@@ -52,6 +58,19 @@ export function SettingsPanel() {
       addToast((err as Error)?.message || 'Failed to save allowances.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveDept = async () => {
+    setSavingDept(true);
+    try {
+      const saved = await apiClient.put<PublicHealthSettings>('/public-health/settings', { department_code: deptCode || null });
+      setSavedDept(saved.department_code ?? '');
+      addToast('Department code saved.', 'success');
+    } catch (err) {
+      addToast((err as Error)?.message || 'The department code could not be saved.', 'error');
+    } finally {
+      setSavingDept(false);
     }
   };
 
@@ -159,7 +178,24 @@ export function SettingsPanel() {
 
       <section className="app-panel p-6">
         <h2 className="text-lg font-semibold text-gray-900">Payment details</h2>
-        <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className={`rounded-lg border p-3 ${savedDept ? 'border-gray-200 bg-gray-50/50' : 'border-amber-300 bg-amber-50/60'}`}>
+            <dt><label htmlFor="ffd-department-code" className="text-xs uppercase tracking-wide text-gray-500">Department code</label></dt>
+            <dd className="mt-1 flex items-center gap-2">
+              <input
+                id="ffd-department-code"
+                value={deptCode}
+                onChange={(e) => setDeptCode(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                inputMode="numeric"
+                maxLength={2}
+                placeholder="00"
+                className="wellness-input w-16 text-center font-mono"
+              />
+              <button onClick={saveDept} disabled={savingDept || deptCode === savedDept || deptCode.length === 1} className="toolbar-button">
+                {savingDept ? 'Saving…' : 'Save'}
+              </button>
+            </dd>
+          </div>
           <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-3">
             <dt className="text-xs uppercase tracking-wide text-gray-500">Source BSB</dt>
             <dd className="mt-1 font-mono text-sm font-medium text-gray-900">{SOURCE.trace_bsb}</dd>

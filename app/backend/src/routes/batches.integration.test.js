@@ -54,6 +54,28 @@ describe('batch routes', { skip: skipWithoutDatabase }, () => {
     "SELECT convert_from(file_data, 'UTF8') AS text, checksum, stage FROM batch_archives WHERE code = $1", [code]
   )).rows[0];
 
+  test('a Fit for Duty pay run is filed under the programme department code, whoever submits it', async () => {
+    await pool.query("UPDATE public_health_settings SET department_code = '76' WHERE id = TRUE");
+    try {
+      const res = await submit(submitter, GOOD, { workflow: 'public_health' });
+      assert.equal(res.status, 201, JSON.stringify(res.json));
+      assert.equal(res.json.department_code, '76', 'the programme code wins over the account code');
+    } finally {
+      await pool.query('UPDATE public_health_settings SET department_code = NULL WHERE id = TRUE');
+      await pool.query("DELETE FROM batch_archives WHERE department_code = '76'");
+    }
+  });
+
+  test('without a programme code, a Fit for Duty pay run uses the account code, or says where to set one', async () => {
+    const fallback = await submit(submitter, GOOD, { workflow: 'public_health' });
+    assert.equal(fallback.status, 201);
+    assert.equal(fallback.json.department_code, DEPT);
+    const officer = await createAccount(pool, 'ffd-no-dept@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
+    const refused = await submit(officer, GOOD, { workflow: 'public_health' });
+    assert.equal(refused.status, 400);
+    assert.match(refused.json.message, /Fit for Duty department code in Settings/);
+  });
+
   test('a valid batch is stored with a server checksum and audited', async () => {
     const res = await submit(submitter, GOOD);
     assert.equal(res.status, 201);

@@ -18,6 +18,12 @@ export const canManage = (user) => user?.permissions?.[PERMISSIONS.PUBLIC_HEALTH
 
 const num = (value) => (value === null || value === undefined ? null : Number(value));
 
+/** The programme-wide settings: one row, read by the pay runs and the ABA upload. */
+export async function loadProgrammeSettings(db = pool) {
+  const { rows: [row] } = await db.query('SELECT department_code, updated_at FROM public_health_settings WHERE id = TRUE');
+  return { department_code: row?.department_code ?? null, updated_at: row?.updated_at ?? null };
+}
+
 export function kpiPayload(row) {
   return {
     ...row,

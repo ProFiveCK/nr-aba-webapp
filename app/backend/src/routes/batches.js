@@ -12,6 +12,7 @@ import {
 } from '../services/mailService.js';
 import { amendValueDate, parseAbaFile } from '../lib/abaFile.js';
 import { ServiceError } from '../lib/serviceError.js';
+import { loadProgrammeSettings } from '../services/publicHealthRecords.js';
 import { findPdConflict } from '../lib/pdNumber.js';
 import { buildBlacklistKey, formatBatchCode, lowerEmail, normalizeBsb } from '../utils/helpers.js';
 import {
@@ -249,9 +250,16 @@ router.post(
     const abaFile = parseAbaFile(fileData);
     const accountDept = account.department_code ? String(account.department_code).trim() : '';
     const fallbackDept = req.body.dept_code ? String(req.body.dept_code).trim() : '';
-    const deptCode = accountDept || fallbackDept;
+    // A Fit for Duty pay run is filed under the programme's own department
+    // code, whoever generates it; the account's code is only the fallback.
+    const programmeDept = workflowType === 'public_health' ? (await loadProgrammeSettings()).department_code : null;
+    const deptCode = programmeDept || accountDept || fallbackDept;
     if (!/^\d{2}$/.test(deptCode)) {
-      res.status(400).json({ message: 'Department Head is required for your account.' });
+      res.status(400).json({
+        message: workflowType === 'public_health'
+          ? 'Set the Fit for Duty department code in Settings before generating the ABA.'
+          : 'Department Head is required for your account.',
+      });
       return;
     }
 

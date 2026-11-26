@@ -310,6 +310,21 @@ describe('fit for duty health records', { skip: skipWithoutDatabase }, () => {
     assert.ok(await lastAudit(pool, 'public_health.period.reopened', period.id));
   });
 
+  test('the officer sets the programme department code; the specialist cannot', async () => {
+    try {
+      assert.equal((await officerCall('GET', '/settings')).json.department_code, null);
+      assert.equal((await officerCall('PUT', '/settings', { department_code: '7' })).status, 422);
+      const saved = await officerCall('PUT', '/settings', { department_code: '42' });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.json.department_code, '42');
+      assert.equal((await specialistCall('PUT', '/settings', { department_code: '11' })).status, 403);
+      assert.ok(await lastAudit(pool, 'public_health.settings.updated', 'programme'));
+      assert.equal((await officerCall('PUT', '/settings', { department_code: '' })).json.department_code, null, 'clearing it');
+    } finally {
+      await pool.query('UPDATE public_health_settings SET department_code = NULL WHERE id = TRUE');
+    }
+  });
+
   test('the officer adds, edits and retires measures', async () => {
     const created = await officerCall('POST', '/kpis', { code: 'test_grip', label: 'Grip strength', unit: 'kg', direction: 'higher', decimals: 0, min_value: 0, max_value: 100 });
     assert.equal(created.status, 201, JSON.stringify(created.json));

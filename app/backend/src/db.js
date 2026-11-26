@@ -1228,6 +1228,18 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_ph_goals_participant ON public_health_goals(participant_id, status)');
 
+    // Programme-wide Fit for Duty settings, one row. The department code files
+    // every pay run's ABA under the programme, whoever generates it.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_settings (
+        id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+        department_code TEXT CHECK (department_code IS NULL OR department_code ~ '^[0-9]{2}$'),
+        updated_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    await client.query('INSERT INTO public_health_settings (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING');
+
     // Who created a Fit for Duty record is history, not ownership: deleting
     // that person's login keeps the record and clears the link, as elsewhere.
     for (const [table, column] of [

@@ -5,7 +5,7 @@ import { useAuth } from '../../contexts/useAuth';
 import { useToast } from '../../contexts/useToast';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
 import { buildAbaFile } from '../../lib/generator-utils';
-import { toBase64 } from '../../lib/utils';
+import { formatBatchCode, toBase64 } from '../../lib/utils';
 import { HEADER_PRESETS } from '../../lib/constants';
 import { printReport } from '../../lib/print';
 import type { HeaderData } from '../Generator/types';
@@ -39,6 +39,7 @@ export function PayPeriods() {
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [paidDate, setPaidDate] = useState('');
 
@@ -113,6 +114,22 @@ export function PayPeriods() {
       addToast((err as Error)?.message || 'The pay run could not be updated.', 'error');
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  // Back to draft after Treasury rejected its ABA; the server refuses otherwise.
+  const reopen = async () => {
+    if (!selected) return;
+    setReopening(true);
+    try {
+      const updated = await apiClient.patch<PublicHealthPayPeriod>(`/public-health/pay-periods/${selected.id}/status`, { status: 'draft' });
+      setSelected(updated);
+      addToast('Pay run reopened.', 'success');
+      await loadPeriods();
+    } catch (err) {
+      addToast((err as Error)?.message || 'The pay run could not be reopened.', 'error');
+    } finally {
+      setReopening(false);
     }
   };
 
@@ -203,6 +220,7 @@ export function PayPeriods() {
     const unpayable = activeEntries.filter((e) => e.bank_ready === false);
     const unpriced = LEVELS.filter((lvl) => lvl !== 'LV0' && entries.some((e) => e.active && e.level === lvl && Number(e.amount) <= 0));
     const isDraft = selected.status === 'draft';
+    const status = runStatus(selected);
     const total = activeEntries.reduce((sum, e) => sum + Number(e.amount), 0);
 
     const byLevel: Record<string, { count: number; amount: number }> = {};
@@ -233,7 +251,8 @@ export function PayPeriods() {
             <div>
               <h2 className="wellness-section-title">Pay run · {selected.paid_date}</h2>
               <p className="wellness-section-subtitle">
-                {activeCount} active · ${total.toFixed(2)} total · {selected.status}
+                {activeCount} active · ${total.toFixed(2)} total · <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${status.className}`}>{status.label}</span>
+                {!isDraft && selected.batch_code && <> · {formatBatchCode(selected.batch_code)}</>}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -248,6 +267,12 @@ export function PayPeriods() {
           </div>
         </section>
 
+        {!isDraft && selected.review_stage === 'rejected' && (
+          <div role="alert" className="flex flex-col gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 sm:flex-row sm:items-center sm:justify-between">
+            <p><span className="font-semibold">ABA rejected</span>{selected.review_comments ? `: ${selected.review_comments}` : ''}</p>
+            <button onClick={reopen} disabled={reopening} className="toolbar-button shrink-0">{reopening ? 'Reopening…' : 'Reopen'}</button>
+          </div>
+        )}
         {isDraft && unpriced.length > 0 && (
           <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <span className="font-semibold">No allowance set for {unpriced.join(', ')}.</span> Set it in <Link to="/fit-for-duty/settings" className="font-semibold underline">Settings</Link>, then update amounts.
@@ -375,10 +400,11 @@ export function PayPeriods() {
         </div>
         {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
         {!loading && !error && (
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="wellness-stat"><div className="wellness-stat-label">Total runs</div><div className="wellness-stat-value text-brand">{periods.length}</div></div>
             <div className="wellness-stat"><div className="wellness-stat-label">Draft</div><div className="wellness-stat-value text-gray-700">{periods.filter((p) => p.status === 'draft').length}</div></div>
-            <div className="wellness-stat"><div className="wellness-stat-label">Awaiting review</div><div className="wellness-stat-value text-amber-700">{periods.filter((p) => p.status === 'submitted').length}</div></div>
+            <div className="wellness-stat"><div className="wellness-stat-label">Awaiting review</div><div className="wellness-stat-value text-amber-700">{periods.filter((p) => runStatus(p).label === 'Awaiting review').length}</div></div>
+            <div className="wellness-stat"><div className="wellness-stat-label">Rejected</div><div className={`wellness-stat-value ${periods.some((p) => runStatus(p).label === 'Rejected') ? 'text-rose-700' : 'text-gray-700'}`}>{periods.filter((p) => runStatus(p).label === 'Rejected').length}</div></div>
           </div>
         )}
         <div className="data-table-wrap mt-4 hidden sm:block">
@@ -402,7 +428,7 @@ export function PayPeriods() {
                     <tr key={p.id}>
                       <td className="px-3 py-2 font-medium text-gray-900">{p.paid_date}</td>
                       <td className="px-3 py-2">
-                        <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${statusClass(p.status)}`}>{p.status}</span>
+                        <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${runStatus(p).className}`}>{runStatus(p).label}</span>
                       </td>
                       <td className="px-3 py-2">{p.active_count ?? 0}/{p.entry_count ?? 0}</td>
                       <td className="px-3 py-2 text-right">
@@ -422,7 +448,7 @@ export function PayPeriods() {
             <article key={p.id} className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
               <div className="flex items-start justify-between gap-3">
                 <div><p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Paid date</p><h3 className="mt-1 font-semibold text-gray-900">{p.paid_date}</h3></div>
-                <span className={`rounded-full px-2 py-1 text-xs font-semibold ${statusClass(p.status)}`}>{p.status}</span>
+                <span className={`rounded-full px-2 py-1 text-xs font-semibold ${runStatus(p).className}`}>{runStatus(p).label}</span>
               </div>
               <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3">
                 <span className="text-sm text-gray-600">{p.active_count ?? 0} of {p.entry_count ?? 0} included</span>
@@ -451,12 +477,12 @@ export function PayPeriods() {
   );
 }
 
-function statusClass(status: string) {
-  switch (status) {
-    case 'approved': return 'bg-emerald-50 text-emerald-700';
-    case 'submitted': return 'bg-amber-50 text-amber-700';
-    default: return 'bg-gray-100 text-gray-600';
-  }
+/** Where a pay run stands: a draft, or the review of the ABA generated from it. */
+function runStatus(p: PublicHealthPayPeriod): { label: string; className: string } {
+  if (p.status === 'draft') return { label: 'Draft', className: 'bg-gray-100 text-gray-600' };
+  if (p.review_stage === 'approved') return { label: 'Approved', className: 'bg-emerald-50 text-emerald-700' };
+  if (p.review_stage === 'rejected') return { label: 'Rejected', className: 'bg-rose-50 text-rose-700' };
+  return { label: 'Awaiting review', className: 'bg-amber-50 text-amber-700' };
 }
 
 function levelClass(level?: string) {

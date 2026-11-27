@@ -1210,6 +1210,37 @@ export async function initSchema() {
     await client.query('DROP TABLE IF EXISTS public_health_goals, public_health_assessment_values, public_health_assessments, public_health_kpis');
     await client.query('ALTER TABLE public_health_participants DROP COLUMN IF EXISTS health_notes');
 
+    // The participant portal. Participants sign in with their participant ID
+    // and a password of their own, apart from staff accounts: an officer
+    // issues a temporary password, the participant replaces it at first
+    // sign-in. Kept in its own table so no participant query can carry a
+    // password hash. (The employee-account link of 27 November 2026 is gone:
+    // employee accounts exist only for Treasury's Leave app.)
+    await client.query('ALTER TABLE public_health_participants DROP COLUMN IF EXISTS employee_id');
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_portal_logins (
+        participant_id UUID PRIMARY KEY REFERENCES public_health_participants(id) ON DELETE CASCADE,
+        password_hash TEXT NOT NULL,
+        must_change BOOLEAN NOT NULL DEFAULT TRUE,
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
+        locked_until TIMESTAMPTZ,
+        issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        issued_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        password_changed_at TIMESTAMPTZ,
+        last_login_at TIMESTAMPTZ
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_portal_sessions (
+        token_hash TEXT PRIMARY KEY,
+        participant_id UUID NOT NULL REFERENCES public_health_participants(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL
+      );
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_ph_portal_sessions_participant ON public_health_portal_sessions(participant_id)');
+    await client.query('DELETE FROM public_health_portal_sessions WHERE expires_at < NOW()');
+
     // Programmes (a walking group, a cooking class), the sessions each one
     // holds, and who came. A session is worth the programme's points as they
     // stood on the day, so changing a programme never rewrites the past.
@@ -1369,14 +1400,6 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_hr_employees_manager ON hr_employees(manager_id)');
     await client.query('CREATE INDEX IF NOT EXISTS idx_hr_employees_reviewer ON hr_employees(reviewer_id)');
-    // A Fit for Duty participant who is an employee signs in with their
-    // employee account to see their own record (PUBLIC_HEALTH_SELF). One
-    // participant per employee.
-    await client.query(`
-      ALTER TABLE public_health_participants
-        ADD COLUMN IF NOT EXISTS employee_id UUID REFERENCES hr_employees(id) ON DELETE SET NULL
-    `);
-    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_ph_participants_employee ON public_health_participants(employee_id) WHERE employee_id IS NOT NULL');
     // Whether a staff member is entitled to accrue and take leave at all. On by
     // default; HR can switch it off for individuals who are not covered by the
     // leave rules (e.g. casual or contract staff).

@@ -43,6 +43,7 @@ const [
   { default: forexTTRouter },
   { default: healthRouter },
   { default: publicHealthRouter },
+  { default: fitForDutyPortalRouter },
   { default: hrRouter },
   { default: authRouter },
   { default: adminRouter },
@@ -55,6 +56,7 @@ const [
   import('./routes/forexTT.js'),
   import('./routes/health.js'),
   import('./routes/public-health.js'),
+  import('./routes/fit-for-duty-portal.js'),
   import('./routes/hr.js'),
   import('./routes/auth.js'),
   import('./routes/admin.js'),
@@ -153,6 +155,7 @@ app.get('/health', async (_req, res) => {
 
 app.use('/api/forex-tt', forexTTRouter);
 app.use('/api/public-health', publicHealthRouter);
+app.use('/api/fit-for-duty-portal', fitForDutyPortalRouter);
 app.use('/api/hr', hrRouter);
 app.use('/api/policies', policiesRouter);
 app.use('/api', healthRouter);

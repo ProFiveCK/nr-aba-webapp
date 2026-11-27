@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowLeft, CreditCard, Pencil, Printer, RefreshCw, Trend
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
-import { EmptyState, LoadingState } from '../../components/Ui';
+import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
@@ -15,8 +15,8 @@ import { LevelBadge } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
 import { LevelForm } from './LevelForm';
 import { ParticipantForm } from './ParticipantForm';
-import { printCards, printParticipantReport } from './printing';
-import type { PublicHealthParticipantRecord } from '../../features/public-health/types';
+import { printCards, printParticipantReport, printSignInSlip } from './printing';
+import type { PublicHealthParticipantRecord, PublicHealthPortalIssue } from '../../features/public-health/types';
 
 type Dialog = 'level' | 'edit';
 
@@ -34,6 +34,7 @@ export function ParticipantProfile() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [issued, setIssued] = useState<PublicHealthPortalIssue | null>(null);
 
   const load = useCallback(async () => {
     setError('');
@@ -83,6 +84,16 @@ export function ParticipantProfile() {
   const reissue = async () => {
     if (!(await confirm({ title: 'Replace card?', message: `${record.full_name} gets a new card code. The old card stops working.`, confirmLabel: 'Replace card', tone: 'danger' }))) return;
     await act(() => apiClient.post<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/card`), 'New card issued. Print it.');
+  };
+
+  const issueSignIn = async () => {
+    if (record.portal && !(await confirm({ title: 'Reset password?', message: `${record.full_name}'s password stops working and they are signed out. They get a new temporary password.`, confirmLabel: 'Reset password', tone: 'danger' }))) return;
+    try {
+      setIssued(await apiClient.post<PublicHealthPortalIssue>(`/public-health/participants/${record.id}/sign-in`));
+      await load();
+    } catch (err) {
+      addToast((err as Error)?.message || 'The sign-in could not be set up.', 'error');
+    }
   };
 
   const age = ageFrom(record.date_of_birth);
@@ -235,15 +246,15 @@ export function ParticipantProfile() {
                 <Row label="Portal sign-in">
                   {record.portal ? (
                     <>
-                      <span className={record.portal === 'ready' ? 'text-gray-900' : 'font-semibold text-amber-700'}>{PORTAL_TEXT[record.portal]}</span>
-                      <div className="text-xs text-gray-500">{record.employee_name}</div>
-                      {record.portal === 'ready' && (
-                        <button onClick={() => navigator.clipboard?.writeText(portalLink()).then(() => addToast('Portal link copied.', 'success'))} className="mt-1 text-xs font-semibold text-brand hover:underline">
-                          Copy portal link
-                        </button>
-                      )}
+                      <span className={record.portal === 'active' ? 'text-gray-900' : 'font-semibold text-amber-700'}>{PORTAL_TEXT[record.portal]}</span>
+                      {record.portal_last_login_at && <div className="text-xs text-gray-500">Last signed in {formatDate(record.portal_last_login_at)}</div>}
                     </>
-                  ) : <span className="text-gray-500">Not linked</span>}
+                  ) : <span className="text-gray-500">Not set up</span>}
+                  {record.status === 'active' && (
+                    <button onClick={issueSignIn} className="mt-1 block text-xs font-semibold text-brand hover:underline">
+                      {record.portal ? 'Reset password' : 'Set up sign-in'}
+                    </button>
+                  )}
                 </Row>
               )}
               {isManager && (
@@ -286,6 +297,20 @@ export function ParticipantProfile() {
 
       {dialog === 'level' && <LevelForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
       {dialog === 'edit' && <ParticipantForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
+      {issued && (
+        <Modal title="Portal sign-in" description={record.full_name} onClose={() => setIssued(null)} closeLabel="Close" size="sm">
+          <dl className="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm">
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-gray-500">Participant ID</dt><dd className="font-mono text-lg font-bold">{issued.participant_code}</dd></div>
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-gray-500">Temporary password</dt><dd className="font-mono text-lg font-bold">{issued.temporary_password}</dd></div>
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-gray-500">Sign in at</dt><dd className="break-all">{portalLink()}</dd></div>
+          </dl>
+          <p className="mt-3 text-sm text-gray-600">Shown once only.</p>
+          <ModalActions>
+            <Button type="button" variant="secondary" onClick={() => printSignInSlip(record, issued.temporary_password, portalLink())}><Printer size={15} className="mr-1" aria-hidden="true" />Print slip</Button>
+            <Button type="button" onClick={() => setIssued(null)}>Done</Button>
+          </ModalActions>
+        </Modal>
+      )}
     </div>
   );
 }

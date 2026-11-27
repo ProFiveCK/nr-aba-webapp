@@ -6,14 +6,15 @@ import { withTransaction } from '../lib/transaction.js';
 import { requirePermission } from '../services/authService.js';
 import { encryptSecret, decryptSecret } from '../services/encryption.js';
 import { recordAudit } from '../services/auditService.js';
-import { PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
+import { PASS_HASH_ROUNDS, PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
+import bcrypt from 'bcryptjs';
 import {
-  attendedNothing, bankDetailsComplete, departmentLabel, levelRank, newCardCode, paidByDefault, participantCode, payWindow, tally,
+  attendedNothing, bankDetailsComplete, levelRank, newCardCode, newTemporaryPassword, paidByDefault, participantCode, payWindow, tally,
 } from '../lib/fitForDutyRules.js';
 import {
-  attendanceBy, heldSessions, loadOwnRecord, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
+  attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
 } from '../services/publicHealthRecords.js';
 import attendanceRouter from './public-health-attendance.js';
 
@@ -25,7 +26,7 @@ const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PU
 const PARTICIPANT_FIELDS = [
   'full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref',
   'date_of_birth', 'sex', 'phone', 'workplace', 'emergency_contact', 'enrolled_on', 'consent_on',
-  'department_profile_id', 'employee_id',
+  'department_profile_id',
 ];
 const DATE_FIELDS = new Set(['date_of_birth', 'enrolled_on', 'consent_on']);
 
@@ -47,7 +48,6 @@ const participantValidators = (creating) => [
   body('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
   body('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
   body('department_profile_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose a department from the list.'),
-  body('employee_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose an employee from the list.'),
 ];
 
 /** The fields `source` carries, trimmed, with blanks stored as null and BSBs as 000-000. */
@@ -64,27 +64,10 @@ function participantFields(source, fields = PARTICIPANT_FIELDS) {
 
 /** Plain answers for the clashes a participant record can hit. */
 const duplicateReference = (err) => {
-  if (err.code === '23505' && err.constraint === 'idx_ph_participants_employee') {
-    return new ServiceError(409, 'This employee is already linked to another participant.');
-  }
   if (err.code === '23505') return new ServiceError(409, 'Another participant already has this external reference.');
   if (err.code === '23503' && /department_profile/.test(err.constraint || '')) return new ServiceError(400, 'Choose a department from the list.');
-  if (err.code === '23503' && /employee/.test(err.constraint || '')) return new ServiceError(400, 'Choose an employee from the list.');
   return err;
 };
-
-/** The employee's own department, from Department Heads, when they have one. */
-async function employeeDepartment(db, employeeId) {
-  const { rows: [row] } = await db.query(
-    `SELECT dp.id FROM hr_employees e
-       JOIN department_profiles dp ON dp.department_code = e.department_code
-      WHERE e.id = $1
-      ORDER BY (dp.division_code = COALESCE(NULLIF(e.division_code, ''), '00')) DESC, dp.division_code
-      LIMIT 1`,
-    [employeeId]
-  );
-  return row?.id ?? null;
-}
 
 /**
  * Inserts a participant with a new card code. A clash with an existing code
@@ -291,7 +274,6 @@ router.post(
     // inserts stand or fall together.
     const participant = await withTransaction(pool, async (client) => {
       const fields = participantFields(req.body);
-      if (fields.employee_id && !fields.department_profile_id) fields.department_profile_id = await employeeDepartment(client, fields.employee_id);
       const created = await insertParticipant(client, {
         ...fields, bank_account_enc: encryptSecret(bankAccount), created_by: req.user.id,
       });
@@ -386,10 +368,6 @@ router.patch(
     const { rows: [existing] } = await pool.query('SELECT * FROM public_health_participants WHERE id = $1', [req.params.id]);
     if (!existing) throw notFound('Participant not found.');
     const updates = { ...participantFields(req.body), ...collectUpdates(req.body, ['status']) };
-    if (updates.employee_id && !('department_profile_id' in updates) && !existing.department_profile_id) {
-      const department = await employeeDepartment(pool, updates.employee_id);
-      if (department) updates.department_profile_id = department;
-    }
     // Encryption gives a new ciphertext every time, so compare the plain
     // account number: an unchanged one is not rewritten or audited as changed.
     const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
@@ -750,49 +728,45 @@ router.get('/review', requirePermission(PERMISSIONS.PUBLIC_HEALTH_REVIEW), async
   }
 });
 
-// ===== Employees, to link a participant to their sign-in =====
-// The officer finds the participant in the employee records; once linked, the
-// participant signs in with that employee account to see their own record.
-router.get('/employees', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (req, res) => {
-  const term = String(req.query.q ?? '').trim();
-  if (term.length < 2) {
-    res.json([]);
-    return;
+// ===== Portal sign-in =====
+// Issues a participant's temporary portal password, or replaces it when they
+// have forgotten theirs. It is shown to the officer once, never stored in the
+// clear; the participant chooses their own at first sign-in. Any open portal
+// session ends, and a lock-out from failed attempts is cleared.
+router.post(
+  '/participants/:id/sign-in',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [param('id').isUUID()],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const temporary = newTemporaryPassword();
+    const hash = await bcrypt.hash(temporary, PASS_HASH_ROUNDS);
+    const outcome = await withTransaction(pool, async (client) => {
+      const { rows: [participant] } = await client.query(
+        'SELECT id, participant_no, status FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!participant) throw notFound('Participant not found.');
+      if (participant.status !== 'active') throw new ServiceError(400, 'Reactivate the participant first.');
+      const { rows: [before] } = await client.query('SELECT participant_id FROM public_health_portal_logins WHERE participant_id = $1', [participant.id]);
+      await client.query(
+        `INSERT INTO public_health_portal_logins (participant_id, password_hash, must_change, issued_by)
+         VALUES ($1, $2, TRUE, $3)
+         ON CONFLICT (participant_id) DO UPDATE
+           SET password_hash = EXCLUDED.password_hash, must_change = TRUE, failed_attempts = 0, locked_until = NULL,
+               issued_at = NOW(), issued_by = EXCLUDED.issued_by`,
+        [participant.id, hash, req.user.id]
+      );
+      await client.query('DELETE FROM public_health_portal_sessions WHERE participant_id = $1', [participant.id]);
+      return { participant, reset: Boolean(before) };
+    });
+    await recordAudit({
+      actor: req.user,
+      action: outcome.reset ? 'public_health.portal.reset' : 'public_health.portal.issued',
+      entityType: 'public_health_participant',
+      entityId: outcome.participant.id,
+    });
+    res.json({ participant_code: participantCode(outcome.participant.participant_no), temporary_password: temporary });
   }
-  const { rows } = await pool.query(
-    `SELECT e.id, e.display_name, COALESCE(r.email, e.email) AS email, x.external_id AS payroll_id,
-            e.department_code, e.division_code, dp.name AS department_name, dp.id AS department_profile_id,
-            p.participant_no AS linked_participant_no,
-            CASE WHEN r.status = 'active' AND r.onboarding_state = 'ready' THEN 'ready'
-                 WHEN r.id IS NOT NULL THEN 'pending' ELSE 'none' END AS portal
-       FROM hr_employees e
-       LEFT JOIN reviewers r ON r.id = e.reviewer_id
-       LEFT JOIN LATERAL (
-         SELECT external_id FROM hr_employee_external_ids WHERE employee_id = e.id AND source = 'techone_payroll' LIMIT 1
-       ) x ON TRUE
-       LEFT JOIN department_profiles dp ON dp.department_code = e.department_code
-            AND dp.division_code = COALESCE(NULLIF(e.division_code, ''), '00')
-       LEFT JOIN public_health_participants p ON p.employee_id = e.id
-      WHERE e.status = 'active'
-        AND (position(lower($1) in lower(e.display_name)) > 0 OR lower(COALESCE(r.email, e.email, '')) = lower($1) OR x.external_id = $1)
-      ORDER BY e.display_name
-      LIMIT 20`,
-    [term]
-  );
-  res.json(rows.map(({ department_code: code, division_code: division, department_name: name, linked_participant_no: linked, ...row }) => ({
-    ...row,
-    department_label: departmentLabel(code, division, name),
-    linked_participant: participantCode(linked),
-  })));
-});
-
-// A participant's own record, for the account linked to them. Employee-only
-// logins reach this one path of the app (authService EMPLOYEE_AREAS).
-router.get('/me', requirePermission(PERMISSIONS.PUBLIC_HEALTH_SELF), async (req, res) => {
-  const record = await loadOwnRecord(pool, req.user.id);
-  if (!record) throw notFound('No Fit for Duty record is linked to this account.');
-  res.json(record);
-});
+);
 
 // Attendance: programmes, sessions, scanning, cards and the single participant record.
 router.use(attendanceRouter);

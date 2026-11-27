@@ -6,13 +6,12 @@ import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { todayIsoDate } from '../../lib/date';
 import { Field, FieldSet, INPUT } from './fields';
 import { LEVELS, departmentText, formatBsbInput } from '../../features/public-health/format';
-import { EmployeePicker } from './EmployeePicker';
 import type {
   DepartmentProfile, PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode,
 } from '../../features/public-health/types';
 
 const FIELDS = [
-  'full_name', 'date_of_birth', 'sex', 'phone', 'village', 'department_profile_id', 'employee_id', 'emergency_contact',
+  'full_name', 'date_of_birth', 'sex', 'phone', 'village', 'department_profile_id', 'emergency_contact',
   'enrolled_on', 'consent_on', 'external_ref',
   'bank_bsb', 'bank_account', 'bank_account_name',
 ] as const;
@@ -81,22 +80,6 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     >
       <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <FieldSet title="Personal">
-          {/* Not a <label>: a label passes clicks on to the first control inside it, which would undo the choice. */}
-          <div className="text-sm font-medium text-gray-700">
-            Employee record
-            <div className="mt-1">
-            <EmployeePicker
-              value={form.employee_id}
-              label={participant?.employee_name ?? null}
-              onChange={(match) => setForm((prev) => ({
-                ...prev,
-                employee_id: match?.id ?? '',
-                full_name: prev.full_name || match?.display_name || '',
-                department_profile_id: prev.department_profile_id || match?.department_profile_id || '',
-              }))}
-            />
-            </div>
-          </div>
           <Field label="Full name">
             <input {...text('full_name')} autoFocus placeholder="e.g. Jane Doe" autoComplete="off" />
           </Field>

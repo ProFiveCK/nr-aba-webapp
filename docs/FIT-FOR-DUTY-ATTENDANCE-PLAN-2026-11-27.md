@@ -93,10 +93,12 @@ Tabs: Participants · Programmes · Check-in · Progress · Pay runs · Settings
 
 - **Participant IDs.** Each participant gets an ID numbered in joining order (FFD-0001, FFD-0002, and so on), printed on the card. The QR code still holds a separate random card code, so an ID alone cannot be forged into a card.
 - **Departments.** A participant's department is chosen from Administration > Department Heads (code and name). CSV import matches a two-digit department code.
-- **Participant portal.** Participants sign in with their existing employee account (email or Payroll ID, the same as for Leave).
-  - An officer links the participant to their employee record. Linking grants My Fit for Duty, worked out from the link and never ticked, as Leave approver rights are.
-  - The page is at `/my-fit-for-duty` and shows the card, this phase, attendance, level and allowance. Bank details are masked, and the staff who recorded attendance are not named.
-  - Employee-only logins can open that one Fit for Duty address and nothing else in the app.
+- **Participant portal.** Participants sign in at `/my-fit-for-duty` with their participant ID and a password of their own.
+  - An officer clicks **Set up sign-in** on the profile, which shows a temporary password once and can print it on a slip. The participant replaces it at first sign-in.
+  - **Reset password** issues a new temporary password and signs them out everywhere.
+  - Five wrong passwords lock the sign-in for 15 minutes.
+  - This is apart from staff sign-in: its own table, session and cookie (`routes/fit-for-duty-portal.js`), and it opens nothing but the participant's own record.
+  - It replaced a first version that linked participants to employee accounts. Those exist only for Treasury's Leave app, so most participants would have had no way in.
 
 ## 9. Questions (answered above)
 

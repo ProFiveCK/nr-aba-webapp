@@ -409,4 +409,108 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal((await lastAudit(pool, 'public_health.health_records.purged', 'programme')).metadata.entries, 3);
     await assert.rejects(pool.query('UPDATE audit_log SET after = NULL WHERE entity_id = $1', [id]), /append-only/, 'the log is append-only again');
   });
+
+  describe('IDs, departments and the participant portal', () => {
+    let department;
+    const employees = [];
+
+    /** An employee record with an employee-only login that has been activated. */
+    async function employee(name, { payroll = null, departmentCode = null } = {}) {
+      const login = await createAccount(pool, `${name.toLowerCase().replace(/\W+/g, '.')}@employee.test`, { role: 'user' });
+      await pool.query("UPDATE reviewers SET account_type = 'employee', onboarding_state = 'ready', department_code = NULL WHERE id = $1", [login.reviewer.id]);
+      const { rows: [row] } = await pool.query(
+        "INSERT INTO hr_employees (display_name, reviewer_id, email, department_code, division_code) VALUES ($1, $2, $3, $4, '00') RETURNING *",
+        [name, login.reviewer.id, login.reviewer.email, departmentCode]
+      );
+      if (payroll) {
+        await pool.query("INSERT INTO hr_employee_external_ids (employee_id, source, external_id, reason) VALUES ($1, 'techone_payroll', $2, 'test')", [row.id, payroll]);
+      }
+      employees.push(row);
+      return { ...row, login, call: as(login) };
+    }
+
+    before(async () => {
+      ({ rows: [department] } = await pool.query(
+        `INSERT INTO department_profiles (department_code, division_code, name) VALUES ('77', '00', 'Test Department')
+         ON CONFLICT (department_code, division_code) DO UPDATE SET name = EXCLUDED.name RETURNING *`));
+    });
+    after(async () => {
+      await pool.query('DELETE FROM public_health_participants');
+      for (const e of employees) {
+        await pool.query('DELETE FROM hr_employee_external_ids WHERE employee_id = $1', [e.id]);
+        await pool.query('DELETE FROM hr_employees WHERE id = $1', [e.id]);
+        await pool.query('DELETE FROM reviewers WHERE id = $1', [e.reviewer_id]);
+      }
+      await pool.query('DELETE FROM department_profiles WHERE id = $1', [department.id]);
+    });
+
+    test('participants are numbered FFD-0001 onwards, in the order they register', async () => {
+      const a = await addParticipant({ full_name: 'First In' });
+      const b = await addParticipant({ full_name: 'Second In' });
+      assert.match(a.participant_code, /^FFD-\d{4,}$/);
+      assert.equal(b.participant_no, a.participant_no + 1);
+      const session = await openSession((await addProgramme()).id);
+      const scanned = await scan(session.id, b.card);
+      assert.equal(scanned.json.participant.participant_code, b.participant_code);
+      assert.equal(scanned.json.session.attendance[0].participant_code, b.participant_code);
+    });
+
+    test('a department comes from Department Heads, by choice or by code on import', async () => {
+      const p = await addParticipant({ department_profile_id: department.id });
+      assert.equal(p.department_label, '77 · Test Department');
+      assert.equal((await officerCall('POST', '/participants', { full_name: 'Bad Dept', department_profile_id: randomUUID() })).status, 400);
+      const imported = await officerCall('POST', '/participants/import', { participants: [{ full_name: 'Imported Person', department_code: '77' }] });
+      assert.equal(imported.status, 201);
+      const row = (await officerCall('GET', '/participants')).json.find((x) => x.full_name === 'Imported Person');
+      assert.equal(row.department_label, '77 · Test Department');
+    });
+
+    test('the officer links a participant to their employee record; staff cannot search employees', async () => {
+      const mere = await employee('Mere Employee', { payroll: 'PAY-7701', departmentCode: '77' });
+      assert.equal((await staffCall('GET', '/employees?q=Mere')).status, 403);
+      const found = (await officerCall('GET', '/employees?q=PAY-7701')).json;
+      assert.deepEqual(found.map((e) => [e.display_name, e.payroll_id, e.portal, e.department_label]), [['Mere Employee', 'PAY-7701', 'ready', '77 · Test Department']]);
+
+      const p = await addParticipant({ full_name: 'Mere Employee', employee_id: mere.id });
+      assert.deepEqual([p.portal, p.employee_name, p.department_label], ['ready', 'Mere Employee', '77 · Test Department'], 'the department follows the employee');
+      assert.equal((await officerCall('GET', '/employees?q=Mere')).json[0].linked_participant, p.participant_code);
+      const twice = await officerCall('POST', '/participants', { full_name: 'Someone Else', employee_id: mere.id });
+      assert.equal(twice.status, 409);
+      const seen = await summaryOf(p.id, staffCall);
+      for (const key of ['employee_id', 'employee_name', 'portal']) assert.equal(key in seen, false, key);
+    });
+
+    test('a linked participant signs in with their employee account and sees only their own record', async () => {
+      const ana = await employee('Ana Employee');
+      const p = await addParticipant({ full_name: 'Ana Employee', employee_id: ana.id, bank_account: '123456789' });
+      const session = await openSession((await addProgramme()).id);
+      await scan(session.id, p.card);
+
+      const me = await ana.call('GET', '/me');
+      assert.equal(me.status, 200, JSON.stringify(me.json));
+      assert.deepEqual([me.json.full_name, me.json.participant_code, me.json.card, me.json.phase.attended], ['Ana Employee', p.participant_code, p.card, 1]);
+      assert.equal(me.json.bank_account_masked, '••••789');
+      for (const key of ['bank_account', 'bank_account_name', 'employee_id', 'external_ref', 'date_of_birth']) assert.equal(key in me.json, false, key);
+      assert.deepEqual(Object.keys(me.json.attendance[0]).sort(), ['held_on', 'points', 'programme']);
+
+      // Everything else in Fit for Duty stays closed to an employee login.
+      assert.equal((await ana.call('GET', '/participants')).status, 403);
+      assert.equal((await ana.call('GET', `/participants/${p.id}`)).status, 403);
+      assert.equal((await ana.call('GET', '/programmes')).status, 403);
+
+      // Unlinked accounts, and participants made inactive, have no record to see.
+      assert.equal((await staffCall('GET', '/me')).status, 403);
+      await officerCall('DELETE', `/participants/${p.id}`);
+      assert.equal((await ana.call('GET', '/me')).status, 403);
+    });
+
+    test('an employee account still waiting to be activated shows as such', async () => {
+      const ben = await employee('Ben Pending');
+      await pool.query("UPDATE reviewers SET onboarding_state = 'pending' WHERE id = $1", [ben.reviewer_id]);
+      const p = await addParticipant({ full_name: 'Ben Pending', employee_id: ben.id });
+      assert.equal(p.portal, 'pending');
+      const unlinked = await officerCall('PATCH', `/participants/${p.id}`, { employee_id: null });
+      assert.equal(unlinked.json.portal, null);
+    });
+  });
 });

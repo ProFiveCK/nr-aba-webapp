@@ -10,7 +10,9 @@
 import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
-import { addDays, attendedNothing, bankDetailsComplete, cardLabel, levelProgress, tally } from '../lib/fitForDutyRules.js';
+import {
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, tally,
+} from '../lib/fitForDutyRules.js';
 
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
 
@@ -74,8 +76,17 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
             COALESCE(t.monthly_amount, 0) AS allowance,
             att.last_attended_on,
             COALESCE(att.n, 0) AS sessions_attended_total,
+            dp.department_code, dp.division_code, dp.name AS department_name,
+            he.display_name AS employee_name,
+            CASE WHEN p.employee_id IS NULL THEN NULL
+                 WHEN acct.status = 'active' AND acct.onboarding_state = 'ready' AND he.status = 'active' THEN 'ready'
+                 WHEN acct.id IS NOT NULL THEN 'pending'
+                 ELSE 'none' END AS portal,
             ${TODAY_SQL} AS today
        FROM public_health_participants p
+       LEFT JOIN department_profiles dp ON dp.id = p.department_profile_id
+       LEFT JOIN hr_employees he ON he.id = p.employee_id
+       LEFT JOIN reviewers acct ON acct.id = he.reviewer_id
        LEFT JOIN LATERAL (
          SELECT level, effective_from
            FROM public_health_participant_levels
@@ -111,6 +122,8 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     const recent = tally(sessions, mine, fortnight, today);
     const summary = {
       ...rest,
+      participant_code: participantCode(row.participant_no),
+      department_label: departmentLabel(row.department_code, row.division_code, row.department_name),
       card: cardLabel(card_code),
       allowance: Number(row.allowance),
       bank_ready: bankDetailsComplete(row.bank_bsb, bankAccount),
@@ -128,8 +141,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     };
     if (manager) summary.bank_account = bankAccount;
     else {
-      delete summary.bank_bsb;
-      delete summary.bank_account_name;
+      for (const key of ['bank_bsb', 'bank_account_name', 'employee_id', 'employee_name', 'portal']) delete summary[key];
     }
     return summary;
   });
@@ -173,5 +185,46 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
     level_history: levels.rows,
     attendance: attendance.rows,
     phase_missed: phaseSessions.filter((s) => !came.has(s.id)).map(({ id, held_on, programme }) => ({ session_id: id, held_on, programme })),
+  };
+}
+
+/**
+ * What a participant sees of their own record when they sign in: where they
+ * stand, their card, what they attended and their level history. Bank details
+ * are masked, and the staff who recorded things are not named.
+ */
+export async function loadOwnRecord(db, reviewerId) {
+  const { rows: [link] } = await db.query(
+    `SELECT p.id FROM public_health_participants p
+       JOIN hr_employees e ON e.id = p.employee_id
+      WHERE e.reviewer_id = $1 AND p.status = 'active'`,
+    [reviewerId]
+  );
+  if (!link) return null;
+  const record = await loadParticipantRecord(db, link.id, { permissions: { [PERMISSIONS.PUBLIC_HEALTH_MANAGE]: true } });
+  const account = String(record.bank_account || '').replace(/\D/g, '');
+  return {
+    id: record.id,
+    full_name: record.full_name,
+    participant_code: record.participant_code,
+    department_label: record.department_label,
+    village: record.village,
+    phone: record.phone,
+    emergency_contact: record.emergency_contact,
+    enrolled_on: record.enrolled_on,
+    card: record.card,
+    current_level: record.current_level,
+    level_since: record.level_since,
+    allowance: record.allowance,
+    bank_bsb: record.bank_bsb,
+    bank_account_masked: account ? `••••${account.slice(-3)}` : null,
+    phase: record.phase,
+    completed_phases: record.completed_phases,
+    phase_missed: record.phase_missed,
+    ready_level: record.ready_level,
+    last_attended_on: record.last_attended_on,
+    sessions_attended_total: record.sessions_attended_total,
+    attendance: record.attendance.map(({ held_on, programme, points }) => ({ held_on, programme, points })),
+    level_history: record.level_history.map(({ id, level, effective_from, effective_to }) => ({ id, level, effective_from, effective_to })),
   };
 }

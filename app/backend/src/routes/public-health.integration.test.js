@@ -65,6 +65,15 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       'no participant is left behind without a level');
   });
 
+  test('an import adds everyone, skipping blank names and references already on file', async () => {
+    await call('POST', '/participants', { full_name: 'Already Here', external_ref: 'REF-1' });
+    const res = await call('POST', '/participants/import', {
+      participants: [{ full_name: 'New One' }, { full_name: '' }, { full_name: 'Duplicate', external_ref: 'REF-1' }, { full_name: 'New Two', external_ref: 'REF-2' }],
+    });
+    assert.deepEqual([res.status, res.json], [201, { created: 2, skipped: 2 }]);
+    assert.equal(await count("SELECT count(*)::int AS n FROM public_health_participant_levels l JOIN public_health_participants p ON p.id = l.participant_id WHERE p.full_name LIKE 'New %'"), 2);
+  });
+
   test('an import is all or nothing', async () => {
     const restore = await refuseInserts('public_health_participant_levels');
     try {

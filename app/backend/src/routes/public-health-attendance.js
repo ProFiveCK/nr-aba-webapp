@@ -15,7 +15,7 @@ import { ServiceError, badRequest, notFound } from '../lib/serviceError.js';
 import { requirePermission } from '../services/authService.js';
 import { recordAudit } from '../services/auditService.js';
 import { PERMISSIONS } from '../config.js';
-import { cardLabel, newCardCode, readCardCode } from '../lib/fitForDutyRules.js';
+import { cardLabel, newCardCode, participantCode, readCardCode } from '../lib/fitForDutyRules.js';
 import { loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
 
 const router = express.Router();
@@ -134,7 +134,7 @@ async function getSession(id, db = pool) {
   if (!session) return null;
   const { rows: attendance } = await db.query(
     `SELECT a.participant_id, a.method, a.recorded_at, r.display_name AS recorded_by,
-            p.full_name, p.external_ref, p.village, p.status,
+            p.full_name, p.participant_no, p.external_ref, p.village, p.status,
             COALESCE((SELECT level FROM public_health_participant_levels l
                        WHERE l.participant_id = p.id AND l.effective_to IS NULL
                        ORDER BY l.effective_from DESC LIMIT 1), 'LV1') AS current_level
@@ -145,7 +145,10 @@ async function getSession(id, db = pool) {
       ORDER BY a.recorded_at DESC`,
     [id]
   );
-  return { ...session, attendance };
+  return {
+    ...session,
+    attendance: attendance.map(({ participant_no: number, ...row }) => ({ ...row, participant_code: participantCode(number) })),
+  };
 }
 
 router.get(
@@ -218,8 +221,8 @@ router.delete('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) =
 
 /** What a scan shows at the door: who it was and how their phase stands. */
 function scanPayload(summary) {
-  const { id, full_name, external_ref, village, current_level, card, phase, ready_level } = summary;
-  return { id, full_name, external_ref, village, current_level, card, phase, ready_level };
+  const { id, full_name, participant_code, department_label, village, current_level, card, phase, ready_level } = summary;
+  return { id, full_name, participant_code, department_label, village, current_level, card, phase, ready_level };
 }
 
 // Records one person at a session, from their card or by name. Scanning the

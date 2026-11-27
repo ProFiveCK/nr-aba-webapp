@@ -38,12 +38,13 @@ const phaseCell = (p: PublicHealthParticipant) => `${attendedText(p.phase)}${p.p
  * Participant cards, ten to an A4 sheet at bank-card size (85.6 × 54 mm),
  * with cut lines. The QR code holds only the card code.
  */
-export function printCards(participants: Pick<PublicHealthParticipant, 'full_name' | 'external_ref' | 'village' | 'card'>[]) {
+export function printCards(participants: Pick<PublicHealthParticipant, 'full_name' | 'participant_code' | 'department_label' | 'card'>[]) {
   const cards = participants.filter((p) => p.card).map((p) => `
     <div class="card">
       <div class="brand">Fit for Duty</div>
-      <div class="who"><div class="name">${e(p.full_name)}</div><div class="sub">${e([p.village, p.external_ref].filter(Boolean).join(' · '))}</div></div>
-      <div class="code">${qrSvg(p.card as string, 'qr')}<div class="label">${e(p.card)}</div></div>
+      <div class="id">${e(p.participant_code)}</div>
+      <div class="who"><div class="name">${e(p.full_name)}</div><div class="sub">${e(p.department_label)}</div></div>
+      <div class="code">${qrSvg(p.card as string, 'qr')}</div>
     </div>`).join('');
   printReport('Fit for Duty cards', `<div class="sheet">${cards}</div>`, undefined, `
     @page { size: A4 portrait; margin: 8mm 12mm; }
@@ -51,23 +52,23 @@ export function printCards(participants: Pick<PublicHealthParticipant, 'full_nam
     .sheet { display: grid; grid-template-columns: repeat(2, 85.6mm); grid-auto-rows: 54mm; gap: 2mm; justify-content: center; }
     .card { position: relative; box-sizing: border-box; border: 1px dashed #9ca3af; border-radius: 3mm; padding: 4mm; overflow: hidden; page-break-inside: avoid; }
     .brand { font-size: 9pt; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #1e3a6e; border-bottom: 1.5px solid #1e3a6e; padding-bottom: 1.5mm; width: 42mm; }
+    .id { margin-top: 3mm; font: 700 14pt ui-monospace, monospace; letter-spacing: .02em; }
     .who { position: absolute; left: 4mm; bottom: 4mm; width: 42mm; }
     .name { font-size: 12pt; font-weight: 700; line-height: 1.15; }
     .sub { margin-top: 1mm; font-size: 8pt; color: #4b5563; }
-    .code { position: absolute; right: 3mm; top: 3mm; width: 34mm; text-align: center; }
-    .qr { width: 34mm; height: 34mm; display: block; }
-    .label { margin-top: .5mm; font: 600 8pt ui-monospace, monospace; letter-spacing: .03em; }
+    .code { position: absolute; right: 3mm; top: 50%; transform: translateY(-50%); width: 36mm; }
+    .qr { width: 36mm; height: 36mm; display: block; }
   `);
 }
 
 /** A session's register: who came, when, and how they were recorded. */
 export function printRegister(session: PublicHealthSession) {
   const rows = (session.attendance ?? []).slice().sort((a, b) => a.full_name.localeCompare(b.full_name)).map((a, i) =>
-    `<tr><td class="num">${i + 1}</td><td>${e(a.full_name)}</td><td>${e(a.external_ref)}</td><td>${e(a.village)}</td><td>${a.current_level}</td>`
+    `<tr><td class="num">${i + 1}</td><td>${e(a.participant_code)}</td><td>${e(a.full_name)}</td><td>${e(a.village)}</td><td>${a.current_level}</td>`
     + `<td>${new Date(a.recorded_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</td><td>${METHOD_TEXT[a.method]}</td><td>${e(a.recorded_by)}</td></tr>`).join('');
   const body = `<h1>${e(session.programme)} — ${formatDate(session.held_on)}</h1>`
     + `<div class="meta">${session.attended} attended${session.location ? ` · ${e(session.location)}` : ''} · ${session.points} point${session.points === 1 ? '' : 's'} each · ${printed()}</div>`
-    + `<table><thead><tr><th>#</th><th>Name</th><th>Reference</th><th>Village</th><th>Level</th><th>Time</th><th>Recorded</th><th>By</th></tr></thead><tbody>${rows}</tbody></table>`
+    + `<table><thead><tr><th>#</th><th>ID</th><th>Name</th><th>Village</th><th>Level</th><th>Time</th><th>Recorded</th><th>By</th></tr></thead><tbody>${rows}</tbody></table>`
     + '<div class="sign"><div>Session lead</div><div>Date</div></div>';
   printReport(`${session.programme} register`, body, undefined, STYLES + PORTRAIT);
 }
@@ -76,12 +77,12 @@ export function printRegister(session: PublicHealthSession) {
 export function printParticipantReport(record: PublicHealthParticipantRecord, { showAllowance }: { showAllowance: boolean }) {
   const age = ageFrom(record.date_of_birth);
   const details: [string, string][] = [
+    ['Participant ID', record.participant_code],
+    ['Department', record.department_label || '—'],
     ['Reference', record.external_ref || '—'],
-    ['Card', record.card || '—'],
     ['Date of birth', record.date_of_birth ? `${formatDate(record.date_of_birth)}${age !== null ? ` (${age})` : ''}` : '—'],
     ['Phone', record.phone || '—'],
     ['Village', record.village || '—'],
-    ['Workplace', record.workplace || '—'],
     ['Enrolled', formatDate(record.enrolled_on)],
     ['Consent signed', formatDate(record.consent_on)],
     ['Level', `${record.current_level}${record.level_since ? ` since ${formatDate(record.level_since)}` : ''}`],
@@ -121,12 +122,12 @@ export function printProgressReport(rows: PublicHealthParticipant[], programmes:
   const progs = programmes.filter((p) => p.active || p.sessions_held).map((p) =>
     `<tr><td>${e(p.name)}</td><td class="num">${p.sessions_held}</td><td class="num">${averageText(p)}</td><td>${formatDate(p.last_held_on)}</td></tr>`).join('');
   const people = rows.map((p) =>
-    `<tr><td>${e(p.full_name)}${p.external_ref ? `<div class="muted">${e(p.external_ref)}</div>` : ''}</td><td>${e(p.village)}</td><td>${p.current_level}</td>`
+    `<tr><td>${e(p.participant_code)}</td><td>${e(p.full_name)}</td><td>${e(p.department_label)}</td><td>${p.current_level}</td>`
     + `<td>${p.phase.number}</td><td class="num">${phaseCell(p)}</td><td>${formatDate(p.last_attended_on)}</td>`
     + `<td>${p.ready_level ? `Ready for ${p.ready_level}` : p.not_attending ? 'Not attending' : ''}</td></tr>`).join('');
   const body = `<h1>Fit for Duty progress</h1><div class="meta">${rows.length} participants (${e(scope)}) · ${printed()}</div>`
     + `<h2>By level</h2><table><thead><tr><th>Level</th><th class="num">Participants</th>${showAllowance ? '<th class="num">Each</th><th class="num">Per fortnight</th>' : ''}</tr></thead><tbody>${byLevel}</tbody></table>`
     + (progs ? `<h2>Programmes</h2><table><thead><tr><th>Programme</th><th class="num">Sessions</th><th class="num">Average attendance</th><th>Last held</th></tr></thead><tbody>${progs}</tbody></table>` : '')
-    + `<h2>Participants</h2><table><thead><tr><th>Name</th><th>Village</th><th>Level</th><th>Phase</th><th class="num">This phase</th><th>Last attended</th><th></th></tr></thead><tbody>${people}</tbody></table>`;
+    + `<h2>Participants</h2><table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Level</th><th>Phase</th><th class="num">This phase</th><th>Last attended</th><th></th></tr></thead><tbody>${people}</tbody></table>`;
   printReport('Fit for Duty progress', body, undefined, STYLES + LANDSCAPE);
 }

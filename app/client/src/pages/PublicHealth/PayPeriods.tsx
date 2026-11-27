@@ -372,6 +372,7 @@ export function PayPeriods() {
                           </td>
                           <td className="px-3 py-2">
                             <span className="font-medium text-gray-900">{e.full_name}</span>
+                            <span className="ml-1.5 font-mono text-xs text-gray-500">{e.participant_code}</span>
                             {e.no_attendance && <div className="text-xs font-semibold text-amber-700">No attendance (0 of {e.sessions_held})</div>}
                           </td>
                           <td className="px-3 py-2 text-gray-700">{e.village || '—'}</td>

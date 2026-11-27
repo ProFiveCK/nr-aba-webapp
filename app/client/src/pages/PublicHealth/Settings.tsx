@@ -3,7 +3,7 @@ import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { LoadingState } from '../../components/Ui';
 import { HEADER_PRESETS } from '../../lib/constants';
-import { LEVELS } from '../../features/public-health/format';
+import { LEVELS, portalLink } from '../../features/public-health/format';
 import { INPUT, LevelBadge } from './fields';
 import type { PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
 
@@ -161,6 +161,14 @@ export function SettingsPanel() {
         <p className="mt-3 text-sm text-gray-600">
           Ready for the next level after a {rule.phase_weeks || '…'}-week phase with {rule.attendance_percent === '100' ? 'every session attended' : `${rule.attendance_percent || '…'}% of session points earned`}.
         </p>
+      </section>
+
+      <section className="app-panel p-6">
+        <h2 className="text-lg font-semibold text-gray-900">Participant portal</h2>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <code className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-900">{portalLink()}</code>
+          <button onClick={() => navigator.clipboard?.writeText(portalLink()).then(() => addToast('Portal link copied.', 'success'))} className="toolbar-button">Copy</button>
+        </div>
       </section>
 
       <section className="app-panel p-6">

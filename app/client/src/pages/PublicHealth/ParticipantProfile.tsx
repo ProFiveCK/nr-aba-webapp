@@ -9,7 +9,7 @@ import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
-  LEVEL_CHANGE_TEXT, METHOD_TEXT, ageFrom, attendedText, money, phaseText, useFitForDutyAccess,
+  LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, money, phaseText, portalLink, useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
@@ -97,14 +97,15 @@ export function ParticipantProfile() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="wellness-section-title">{record.full_name}</h2>
+              <span className="font-mono text-sm font-semibold text-gray-500">{record.participant_code}</span>
               <LevelBadge level={record.current_level} className="text-sm" />
               {record.status !== 'active' && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">Inactive</span>}
             </div>
             <p className="mt-1 text-sm text-gray-600">
               {[
-                age !== null ? `${age} years` : null,
+                record.department_label,
                 record.village,
-                record.workplace,
+                age !== null ? `${age} years` : null,
                 record.external_ref ? `Ref ${record.external_ref}` : null,
               ].filter(Boolean).join(' · ') || '—'}
             </p>
@@ -211,7 +212,7 @@ export function ParticipantProfile() {
               <div className="mt-3 flex items-center gap-4">
                 <QrCode text={record.card} className="h-28 w-28 shrink-0 rounded-lg border border-gray-200" />
                 <div className="min-w-0">
-                  <p className="font-mono text-sm font-semibold text-gray-900">{record.card}</p>
+                  <p className="font-mono text-sm font-semibold text-gray-900">{record.participant_code}</p>
                   <p className="text-xs text-gray-500">Issued {formatDate(record.card_issued_on)}</p>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <button onClick={() => printCards([record])} className="wellness-row-action"><Printer size={14} className="mr-1" aria-hidden="true" />Print card</button>
@@ -229,6 +230,22 @@ export function ParticipantProfile() {
               <Row label="Phone">{record.phone || '—'}</Row>
               <Row label="Emergency contact">{record.emergency_contact || '—'}</Row>
               <Row label="Consent signed">{record.consent_on ? formatDate(record.consent_on) : <span className="font-semibold text-amber-700">Not recorded</span>}</Row>
+              {record.workplace && <Row label="Workplace">{record.workplace}</Row>}
+              {isManager && (
+                <Row label="Portal sign-in">
+                  {record.portal ? (
+                    <>
+                      <span className={record.portal === 'ready' ? 'text-gray-900' : 'font-semibold text-amber-700'}>{PORTAL_TEXT[record.portal]}</span>
+                      <div className="text-xs text-gray-500">{record.employee_name}</div>
+                      {record.portal === 'ready' && (
+                        <button onClick={() => navigator.clipboard?.writeText(portalLink()).then(() => addToast('Portal link copied.', 'success'))} className="mt-1 text-xs font-semibold text-brand hover:underline">
+                          Copy portal link
+                        </button>
+                      )}
+                    </>
+                  ) : <span className="text-gray-500">Not linked</span>}
+                </Row>
+              )}
               {isManager && (
                 <Row label="Bank account">
                   {record.bank_bsb || record.bank_account

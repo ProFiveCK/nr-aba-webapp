@@ -91,6 +91,13 @@ Tabs: Participants · Programmes · Check-in · Progress · Pay runs · Settings
 - **Health data.** Deleted, including the values in the audit log.
 - **Registration.** Officers register participants and assign the starting level. There is no self-registration.
 
+- **Participant IDs.** Each participant gets an ID numbered in joining order (FFD-0001, FFD-0002, and so on), printed on the card. The QR code still holds a separate random card code, so an ID alone cannot be forged into a card.
+- **Departments.** A participant's department is chosen from Administration > Department Heads (code and name). CSV import matches a two-digit department code.
+- **Participant portal.** Participants sign in with their existing employee account (email or Payroll ID, the same as for Leave).
+  - An officer links the participant to their employee record. Linking grants My Fit for Duty, worked out from the link and never ticked, as Leave approver rights are.
+  - The page is at `/my-fit-for-duty` and shows the card, this phase, attendance, level and allowance. Bank details are masked, and the staff who recorded attendance are not named.
+  - Employee-only logins can open that one Fit for Duty address and nothing else in the app.
+
 ## 9. Questions (answered above)
 
 1. **Points rule.** Points since the current level (proposed), points since joining, or points in the last N weeks?

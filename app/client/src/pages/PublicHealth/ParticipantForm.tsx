@@ -1,15 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { Button, Modal, ModalActions } from '../../components/Ui';
 import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { todayIsoDate } from '../../lib/date';
 import { Field, FieldSet, INPUT } from './fields';
-import { LEVELS, formatBsbInput } from '../../features/public-health/format';
-import type { PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode } from '../../features/public-health/types';
+import { LEVELS, departmentText, formatBsbInput } from '../../features/public-health/format';
+import { EmployeePicker } from './EmployeePicker';
+import type {
+  DepartmentProfile, PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode,
+} from '../../features/public-health/types';
 
 const FIELDS = [
-  'full_name', 'date_of_birth', 'sex', 'phone', 'village', 'workplace', 'emergency_contact',
+  'full_name', 'date_of_birth', 'sex', 'phone', 'village', 'department_profile_id', 'employee_id', 'emergency_contact',
   'enrolled_on', 'consent_on', 'external_ref',
   'bank_bsb', 'bank_account', 'bank_account_name',
 ] as const;
@@ -32,6 +35,11 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     return initial;
   });
   const [level, setLevel] = useState<PublicHealthTierCode>('LV1');
+  const [departments, setDepartments] = useState<DepartmentProfile[]>([]);
+
+  useEffect(() => {
+    apiClient.get<DepartmentProfile[]>('/department-profiles/active').then((rows) => setDepartments(rows || [])).catch(() => setDepartments([]));
+  }, []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const set = (key: keyof FormState) => (value: string) => setForm((prev) => ({ ...prev, [key]: value }));
@@ -73,6 +81,22 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     >
       <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <FieldSet title="Personal">
+          {/* Not a <label>: a label passes clicks on to the first control inside it, which would undo the choice. */}
+          <div className="text-sm font-medium text-gray-700">
+            Employee record
+            <div className="mt-1">
+            <EmployeePicker
+              value={form.employee_id}
+              label={participant?.employee_name ?? null}
+              onChange={(match) => setForm((prev) => ({
+                ...prev,
+                employee_id: match?.id ?? '',
+                full_name: prev.full_name || match?.display_name || '',
+                department_profile_id: prev.department_profile_id || match?.department_profile_id || '',
+              }))}
+            />
+            </div>
+          </div>
           <Field label="Full name">
             <input {...text('full_name')} autoFocus placeholder="e.g. Jane Doe" autoComplete="off" />
           </Field>
@@ -95,8 +119,11 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
             <Field label="Village / district">
               <input {...text('village')} placeholder="e.g. Aiwo" />
             </Field>
-            <Field label="Workplace">
-              <input {...text('workplace')} placeholder="e.g. Ministry of Finance" />
+            <Field label="Department">
+              <select {...text('department_profile_id')}>
+                <option value="">Not set</option>
+                {departments.map((d) => <option key={d.id} value={d.id}>{departmentText(d)}</option>)}
+              </select>
             </Field>
           </div>
           <Field label="Emergency contact">

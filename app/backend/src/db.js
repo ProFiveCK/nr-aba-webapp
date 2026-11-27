@@ -1182,6 +1182,28 @@ export async function initSchema() {
       );
     }
 
+    // Participant IDs (FFD-0001), numbered in the order people joined; a new
+    // participant takes the next number.
+    await client.query('CREATE SEQUENCE IF NOT EXISTS public_health_participant_no_seq');
+    await client.query('ALTER TABLE public_health_participants ADD COLUMN IF NOT EXISTS participant_no INTEGER');
+    const { rows: unnumbered } = await client.query(
+      'SELECT id FROM public_health_participants WHERE participant_no IS NULL ORDER BY enrolled_on, created_at, id');
+    for (const { id } of unnumbered) {
+      await client.query("UPDATE public_health_participants SET participant_no = nextval('public_health_participant_no_seq') WHERE id = $1", [id]);
+    }
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ALTER COLUMN participant_no SET DEFAULT nextval('public_health_participant_no_seq'),
+        ALTER COLUMN participant_no SET NOT NULL
+    `);
+    await client.query('ALTER SEQUENCE public_health_participant_no_seq OWNED BY public_health_participants.participant_no');
+    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_ph_participants_no ON public_health_participants(participant_no)');
+    // The department a participant works in, from Administration > Department Heads.
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ADD COLUMN IF NOT EXISTS department_profile_id UUID REFERENCES department_profiles(id) ON DELETE SET NULL
+    `);
+
     // The health records of 26 November 2026 are withdrawn: measurements are
     // taken in a separate system under privacy law, so what was entered here
     // is deleted, not hidden. The audit log's copies go in purgeHealthAudit.
@@ -1347,6 +1369,14 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_hr_employees_manager ON hr_employees(manager_id)');
     await client.query('CREATE INDEX IF NOT EXISTS idx_hr_employees_reviewer ON hr_employees(reviewer_id)');
+    // A Fit for Duty participant who is an employee signs in with their
+    // employee account to see their own record (PUBLIC_HEALTH_SELF). One
+    // participant per employee.
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ADD COLUMN IF NOT EXISTS employee_id UUID REFERENCES hr_employees(id) ON DELETE SET NULL
+    `);
+    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_ph_participants_employee ON public_health_participants(employee_id) WHERE employee_id IS NOT NULL');
     // Whether a staff member is entitled to accrue and take leave at all. On by
     // default; HR can switch it off for individuals who are not covered by the
     // leave rules (e.g. casual or contract staff).

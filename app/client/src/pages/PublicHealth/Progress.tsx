@@ -4,7 +4,7 @@ import { AlertTriangle, Download, Printer, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate, todayIsoDate } from '../../lib/date';
-import { LEVELS, money, useFitForDutyAccess } from '../../features/public-health/format';
+import { LEVELS, matchesSearch, money, useFitForDutyAccess } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { printProgressReport } from './printing';
@@ -42,7 +42,7 @@ export function Progress() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | PublicHealthTierCode>('all');
-  const [village, setVillage] = useState('all');
+  const [department, setDepartment] = useState('all');
   const weeks = useMemo(() => {
     const last = weekOf(todayIsoDate());
     return Array.from({ length: WEEKS }, (_, i) => addDays(last, (i - WEEKS + 1) * 7));
@@ -70,15 +70,12 @@ export function Progress() {
   }, [isManager, weeks]);
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
-  const villages = useMemo(() => [...new Set(active.map((p) => p.village?.trim()).filter(Boolean) as string[])].sort(), [active]);
-  const rows = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return active.filter((p) =>
-      (levelFilter === 'all' || p.current_level === levelFilter)
-      && (village === 'all' || (p.village?.trim() || '') === village)
-      && (!term || `${p.full_name} ${p.village || ''} ${p.workplace || ''} ${p.external_ref || ''}`.toLowerCase().includes(term)));
-  }, [active, search, levelFilter, village]);
-  const scope = [levelFilter !== 'all' ? levelFilter : 'All levels', village !== 'all' ? village : 'all villages', search ? `matching "${search}"` : ''].filter(Boolean).join(', ');
+  const departments = useMemo(() => [...new Set(active.map((p) => p.department_label).filter(Boolean) as string[])].sort(), [active]);
+  const rows = useMemo(() => active.filter((p) =>
+    (levelFilter === 'all' || p.current_level === levelFilter)
+    && (department === 'all' || (p.department_label ?? '') === department)
+    && matchesSearch(p, search)), [active, search, levelFilter, department]);
+  const scope = [levelFilter !== 'all' ? levelFilter : 'All levels', department !== 'all' ? department : 'all departments', search ? `matching "${search}"` : ''].filter(Boolean).join(', ');
 
   // Attendance per programme per week; a session nobody came to is not shown.
   const byWeek = useMemo(() => {
@@ -95,11 +92,11 @@ export function Progress() {
 
   const downloadCsv = () => {
     const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Name', 'Reference', 'Village', 'Workplace', 'Level', 'Ready for', 'Enrolled', 'Phase', 'Phase start', 'Phase end',
+    const header = ['Participant ID', 'Name', 'Department', 'Reference', 'Village', 'Level', 'Ready for', 'Enrolled', 'Phase', 'Phase start', 'Phase end',
       'Sessions held', 'Sessions attended', 'Points on offer', 'Points earned', 'Last attended', 'Sessions attended (all)', 'No attendance in 2 weeks',
       ...(isManager ? ['Allowance per fortnight'] : [])];
     const lines = rows.map((p) => [
-      p.full_name, p.external_ref, p.village, p.workplace, p.current_level, p.ready_level, p.enrolled_on, p.phase.number, p.phase.start, p.phase.end,
+      p.participant_code, p.full_name, p.department_label, p.external_ref, p.village, p.current_level, p.ready_level, p.enrolled_on, p.phase.number, p.phase.start, p.phase.end,
       p.phase.held, p.phase.attended, p.phase.available, p.phase.earned, p.last_attended_on, p.sessions_attended_total, p.not_attending ? 'Yes' : 'No',
       ...(isManager ? [p.allowance.toFixed(2)] : []),
     ].map(quote).join(','));
@@ -207,14 +204,14 @@ export function Progress() {
       <section className="app-panel p-6">
         <h3 className="text-base font-semibold text-gray-900">Participants</h3>
         <div className="wellness-filterbar">
-          <input type="search" aria-label="Search participants" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, village, workplace" className="wellness-input min-w-0 flex-1 sm:max-w-xs" />
+          <input type="search" aria-label="Search participants" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ID, name, department" className="wellness-input min-w-0 flex-1 sm:max-w-xs" />
           <select aria-label="Filter by level" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value as typeof levelFilter)} className="wellness-input">
             <option value="all">All levels</option>
             {LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
           </select>
-          <select aria-label="Filter by village" value={village} onChange={(e) => setVillage(e.target.value)} className="wellness-input">
-            <option value="all">All villages</option>
-            {villages.map((v) => <option key={v} value={v}>{v}</option>)}
+          <select aria-label="Filter by department" value={department} onChange={(e) => setDepartment(e.target.value)} className="wellness-input max-w-56">
+            <option value="all">All departments</option>
+            {departments.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>
           <span className="ml-auto text-xs text-gray-500">{rows.length} of {active.length} active</span>
         </div>
@@ -239,7 +236,7 @@ export function Progress() {
                     <tr key={p.id}>
                       <td className="px-3 py-2">
                         <Link to={`/fit-for-duty/participants/${p.id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
-                        <div className="text-xs text-gray-500">{p.village || '—'}</div>
+                        <div className="text-xs text-gray-500"><span className="font-mono">{p.participant_code}</span>{p.department_label ? ` · ${p.department_label}` : ''}</div>
                       </td>
                       <td className="px-3 py-2"><LevelBadge level={p.current_level} />{p.ready_level && <div className="mt-0.5 text-xs font-semibold text-emerald-700">Ready for {p.ready_level}</div>}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-600"><span className="font-semibold text-gray-800">{p.phase.number}</span> · to {formatDate(p.phase.end)}</td>

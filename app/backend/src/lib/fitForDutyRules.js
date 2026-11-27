@@ -38,6 +38,23 @@ export function addDays(date, days) {
   return new Date((dayNumber(date) + days) * 86400000).toISOString().slice(0, 10);
 }
 
+// ===== Participant IDs =====
+
+/** A participant's ID from their number: FFD-0001. */
+export function participantCode(number) {
+  return number ? `FFD-${String(number).padStart(4, '0')}` : null;
+}
+
+/**
+ * A department from Administration > Department Heads, as shown and printed:
+ * "21 · Finance", with the division when it is not the head office ("21-03").
+ */
+export function departmentLabel(code, division, name) {
+  if (!code) return null;
+  const unit = division && division !== '00' ? `${code}-${division}` : code;
+  return name ? `${unit} · ${name}` : unit;
+}
+
 // ===== Cards =====
 
 // No 0/O, 1/I/L: a code read aloud or typed from a worn card is not misread.

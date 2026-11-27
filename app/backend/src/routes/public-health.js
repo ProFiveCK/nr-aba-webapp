@@ -9,9 +9,11 @@ import { recordAudit } from '../services/auditService.js';
 import { PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
-import { attendedNothing, bankDetailsComplete, levelRank, newCardCode, paidByDefault, payWindow, tally } from '../lib/fitForDutyRules.js';
 import {
-  attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
+  attendedNothing, bankDetailsComplete, departmentLabel, levelRank, newCardCode, paidByDefault, participantCode, payWindow, tally,
+} from '../lib/fitForDutyRules.js';
+import {
+  attendanceBy, heldSessions, loadOwnRecord, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
 } from '../services/publicHealthRecords.js';
 import attendanceRouter from './public-health-attendance.js';
 
@@ -23,6 +25,7 @@ const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PU
 const PARTICIPANT_FIELDS = [
   'full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref',
   'date_of_birth', 'sex', 'phone', 'workplace', 'emergency_contact', 'enrolled_on', 'consent_on',
+  'department_profile_id', 'employee_id',
 ];
 const DATE_FIELDS = new Set(['date_of_birth', 'enrolled_on', 'consent_on']);
 
@@ -43,6 +46,8 @@ const participantValidators = (creating) => [
   body('enrolled_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The enrolment date must be a date.'),
   body('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
   body('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
+  body('department_profile_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose a department from the list.'),
+  body('employee_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose an employee from the list.'),
 ];
 
 /** The fields `source` carries, trimmed, with blanks stored as null and BSBs as 000-000. */
@@ -57,10 +62,29 @@ function participantFields(source, fields = PARTICIPANT_FIELDS) {
   return picked;
 }
 
+/** Plain answers for the clashes a participant record can hit. */
 const duplicateReference = (err) => {
+  if (err.code === '23505' && err.constraint === 'idx_ph_participants_employee') {
+    return new ServiceError(409, 'This employee is already linked to another participant.');
+  }
   if (err.code === '23505') return new ServiceError(409, 'Another participant already has this external reference.');
+  if (err.code === '23503' && /department_profile/.test(err.constraint || '')) return new ServiceError(400, 'Choose a department from the list.');
+  if (err.code === '23503' && /employee/.test(err.constraint || '')) return new ServiceError(400, 'Choose an employee from the list.');
   return err;
 };
+
+/** The employee's own department, from Department Heads, when they have one. */
+async function employeeDepartment(db, employeeId) {
+  const { rows: [row] } = await db.query(
+    `SELECT dp.id FROM hr_employees e
+       JOIN department_profiles dp ON dp.department_code = e.department_code
+      WHERE e.id = $1
+      ORDER BY (dp.division_code = COALESCE(NULLIF(e.division_code, ''), '00')) DESC, dp.division_code
+      LIMIT 1`,
+    [employeeId]
+  );
+  return row?.id ?? null;
+}
 
 /**
  * Inserts a participant with a new card code. A clash with an existing code
@@ -266,8 +290,10 @@ router.post(
     // A participant without a level row would be paid as nothing, so the two
     // inserts stand or fall together.
     const participant = await withTransaction(pool, async (client) => {
+      const fields = participantFields(req.body);
+      if (fields.employee_id && !fields.department_profile_id) fields.department_profile_id = await employeeDepartment(client, fields.employee_id);
       const created = await insertParticipant(client, {
-        ...participantFields(req.body), bank_account_enc: encryptSecret(bankAccount), created_by: req.user.id,
+        ...fields, bank_account_enc: encryptSecret(bankAccount), created_by: req.user.id,
       });
       await client.query(
         `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
@@ -317,15 +343,21 @@ router.post(
               continue;
             }
           }
-          const created = await insertParticipant(client, {
+          const departmentCode = String(item?.department_code ?? '').trim();
+          const { rows: [department] } = /^\d{2}$/.test(departmentCode) ? await client.query(
+            "SELECT id FROM department_profiles WHERE department_code = $1 ORDER BY (division_code = '00') DESC, division_code LIMIT 1",
+            [departmentCode]
+          ) : { rows: [] };
+          const added = await insertParticipant(client, {
             ...participantFields(item, ['full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref', 'phone', 'workplace']),
+            department_profile_id: department?.id ?? null,
             bank_account_enc: encryptSecret(item?.bank_account ? String(item.bank_account).trim() : null),
             created_by: req.user.id,
           });
           await client.query(
             `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
              VALUES ($1, 'LV1', 'import', $2)`,
-            [created.id, req.user.id]
+            [added.id, req.user.id]
           );
           created += 1;
         }
@@ -354,6 +386,10 @@ router.patch(
     const { rows: [existing] } = await pool.query('SELECT * FROM public_health_participants WHERE id = $1', [req.params.id]);
     if (!existing) throw notFound('Participant not found.');
     const updates = { ...participantFields(req.body), ...collectUpdates(req.body, ['status']) };
+    if (updates.employee_id && !('department_profile_id' in updates) && !existing.department_profile_id) {
+      const department = await employeeDepartment(pool, updates.employee_id);
+      if (department) updates.department_profile_id = department;
+    }
     // Encryption gives a new ciphertext every time, so compare the plain
     // account number: an unchanged one is not rewritten or audited as changed.
     const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
@@ -572,7 +608,7 @@ router.get(
       const { rows: entries } = await pool.query(
         `SELECT e.id, e.participant_id, e.level, e.active, e.amount, e.is_manual_override,
                 e.sessions_held, e.sessions_attended,
-                p.full_name, p.bank_bsb, p.bank_account_enc, p.bank_account_name, p.village
+                p.full_name, p.participant_no, p.bank_bsb, p.bank_account_enc, p.bank_account_name, p.village
            FROM public_health_period_entries e
            JOIN public_health_participants p ON p.id = e.participant_id
           WHERE e.period_id = $1
@@ -582,10 +618,11 @@ router.get(
       res.json({
         ...period,
         entries: entries.map((e) => {
-          const { bank_account_enc, ...rest } = e;
+          const { bank_account_enc, participant_no: number, ...rest } = e;
           const bankAccount = decryptSecret(bank_account_enc);
           return {
             ...rest,
+            participant_code: participantCode(number),
             bank_account: bankAccount,
             bank_ready: bankDetailsComplete(e.bank_bsb, bankAccount),
             no_attendance: e.sessions_held !== null && attendedNothing({ held: e.sessions_held, attended: e.sessions_attended }),
@@ -711,6 +748,50 @@ router.get('/review', requirePermission(PERMISSIONS.PUBLIC_HEALTH_REVIEW), async
     console.error('Failed to load public health review queue', err);
     res.status(500).json({ message: 'Failed to load review queue.' });
   }
+});
+
+// ===== Employees, to link a participant to their sign-in =====
+// The officer finds the participant in the employee records; once linked, the
+// participant signs in with that employee account to see their own record.
+router.get('/employees', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (req, res) => {
+  const term = String(req.query.q ?? '').trim();
+  if (term.length < 2) {
+    res.json([]);
+    return;
+  }
+  const { rows } = await pool.query(
+    `SELECT e.id, e.display_name, COALESCE(r.email, e.email) AS email, x.external_id AS payroll_id,
+            e.department_code, e.division_code, dp.name AS department_name, dp.id AS department_profile_id,
+            p.participant_no AS linked_participant_no,
+            CASE WHEN r.status = 'active' AND r.onboarding_state = 'ready' THEN 'ready'
+                 WHEN r.id IS NOT NULL THEN 'pending' ELSE 'none' END AS portal
+       FROM hr_employees e
+       LEFT JOIN reviewers r ON r.id = e.reviewer_id
+       LEFT JOIN LATERAL (
+         SELECT external_id FROM hr_employee_external_ids WHERE employee_id = e.id AND source = 'techone_payroll' LIMIT 1
+       ) x ON TRUE
+       LEFT JOIN department_profiles dp ON dp.department_code = e.department_code
+            AND dp.division_code = COALESCE(NULLIF(e.division_code, ''), '00')
+       LEFT JOIN public_health_participants p ON p.employee_id = e.id
+      WHERE e.status = 'active'
+        AND (position(lower($1) in lower(e.display_name)) > 0 OR lower(COALESCE(r.email, e.email, '')) = lower($1) OR x.external_id = $1)
+      ORDER BY e.display_name
+      LIMIT 20`,
+    [term]
+  );
+  res.json(rows.map(({ department_code: code, division_code: division, department_name: name, linked_participant_no: linked, ...row }) => ({
+    ...row,
+    department_label: departmentLabel(code, division, name),
+    linked_participant: participantCode(linked),
+  })));
+});
+
+// A participant's own record, for the account linked to them. Employee-only
+// logins reach this one path of the app (authService EMPLOYEE_AREAS).
+router.get('/me', requirePermission(PERMISSIONS.PUBLIC_HEALTH_SELF), async (req, res) => {
+  const record = await loadOwnRecord(pool, req.user.id);
+  if (!record) throw notFound('No Fit for Duty record is linked to this account.');
+  res.json(record);
 });
 
 // Attendance: programmes, sessions, scanning, cards and the single participant record.

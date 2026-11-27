@@ -77,6 +77,40 @@ export function looksLikeCard(text: string): boolean {
   return /^[a-z0-9]{4}[\s-]?[a-z0-9]{4}$/i.test(t) && /\d/.test(t);
 }
 
+/** The number in a participant ID however it was typed (FFD-0012, ffd12, 0012), or null. */
+export function idNumber(text: string): number | null {
+  const match = /^(?:ffd)?[\s-]*(\d{1,9})$/i.exec(text.trim());
+  return match ? Number(match[1]) || null : null;
+}
+
+/** Whether a participant matches what was typed: ID, name, village, department or reference. */
+export function matchesSearch(
+  p: { participant_no: number; full_name: string; village?: string | null; department_label?: string | null; external_ref?: string | null; workplace?: string | null; phone?: string | null },
+  text: string,
+): boolean {
+  const term = text.trim().toLowerCase();
+  if (!term) return true;
+  const number = idNumber(term);
+  if (number !== null && /^(ffd|0)/i.test(term)) return p.participant_no === number;
+  return number === p.participant_no
+    || [p.full_name, p.village, p.department_label, p.external_ref, p.workplace, p.phone].some((v) => v && v.toLowerCase().includes(term));
+}
+
+/** A Department Heads entry as listed: "21 · Finance", or "21-03 · Treasury" for a division. */
+export function departmentText(d: { department_code: string; division_code?: string | null; name?: string | null }): string {
+  const unit = d.division_code && d.division_code !== '00' ? `${d.department_code}-${d.division_code}` : d.department_code;
+  return d.name ? `${unit} · ${d.name}` : unit;
+}
+
+export const PORTAL_TEXT: Record<'ready' | 'pending' | 'none', string> = {
+  ready: 'Can sign in',
+  pending: 'Account not activated',
+  none: 'No employee account',
+};
+
+/** Where participants sign in to see their own record. */
+export const portalLink = () => `${window.location.origin}/my-fit-for-duty`;
+
 export const LEVEL_CHANGE_TEXT: Record<string, string> = {
   initial: 'Enrolled',
   import: 'Imported',

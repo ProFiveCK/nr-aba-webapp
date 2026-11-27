@@ -30,6 +30,7 @@ export interface PublicHealthProgramme {
 /** Someone on a session's register. */
 export interface PublicHealthAttendee {
   participant_id: string;
+  participant_code: string;
   full_name: string;
   external_ref: string | null;
   village: string | null;
@@ -81,6 +82,9 @@ export interface PublicHealthCompletedPhase extends PublicHealthPhase {
 
 export interface PublicHealthParticipant {
   id: string;
+  /** FFD-0001, assigned at registration. */
+  participant_no: number;
+  participant_code: string;
   full_name: string;
   /** Present only for officers; attendance staff never receive bank details. */
   bank_bsb?: string | null;
@@ -97,7 +101,15 @@ export interface PublicHealthParticipant {
   emergency_contact?: string | null;
   enrolled_on?: string | null;
   consent_on?: string | null;
-  /** As printed on the card and held in its QR code: FFD-K7QM-2XPA. */
+  /** From Administration > Department Heads. */
+  department_profile_id?: string | null;
+  department_label: string | null;
+  /** The employee record they sign in with (officers only). */
+  employee_id?: string | null;
+  employee_name?: string | null;
+  /** Whether that employee account can sign in yet. */
+  portal?: 'ready' | 'pending' | 'none' | null;
+  /** Held in the card's QR code: FFD-K7QM-2XPA. */
   card: string | null;
   card_issued_on?: string | null;
   current_level: PublicHealthTierCode;
@@ -150,7 +162,7 @@ export interface PublicHealthParticipantRecord extends PublicHealthParticipant {
 export interface PublicHealthScanResult {
   result: 'recorded' | 'already';
   recorded_at: string | null;
-  participant: Pick<PublicHealthParticipant, 'id' | 'full_name' | 'external_ref' | 'village' | 'current_level' | 'card' | 'phase' | 'ready_level'>;
+  participant: Pick<PublicHealthParticipant, 'id' | 'full_name' | 'participant_code' | 'department_label' | 'village' | 'current_level' | 'card' | 'phase' | 'ready_level'>;
   session: PublicHealthSession;
 }
 
@@ -181,6 +193,7 @@ export interface PublicHealthPeriodEntry {
   sessions_held: number | null;
   sessions_attended: number | null;
   no_attendance: boolean;
+  participant_code: string;
   full_name: string;
   bank_bsb?: string | null;
   bank_account?: string | null;
@@ -211,4 +224,36 @@ export interface PublicHealthReviewItem {
   submitted_email: string | null;
   created_at: string;
   transactions?: Record<string, unknown>;
+}
+
+/** A department from Administration > Department Heads. */
+export interface DepartmentProfile {
+  id: string;
+  department_code: string;
+  division_code: string;
+  name: string | null;
+}
+
+/** An employee record an officer can link a participant to. */
+export interface PublicHealthEmployeeMatch {
+  id: string;
+  display_name: string;
+  email: string | null;
+  payroll_id: string | null;
+  department_label: string | null;
+  department_profile_id: string | null;
+  /** The participant already linked to this employee, if any. */
+  linked_participant: string | null;
+  portal: 'ready' | 'pending' | 'none';
+}
+
+/** What a participant sees of their own record. */
+export interface PublicHealthOwnRecord extends Pick<PublicHealthParticipant,
+  'id' | 'full_name' | 'participant_code' | 'department_label' | 'village' | 'phone' | 'emergency_contact' | 'enrolled_on' | 'card'
+  | 'current_level' | 'level_since' | 'allowance' | 'bank_bsb' | 'phase' | 'completed_phases' | 'ready_level' | 'last_attended_on'
+  | 'sessions_attended_total'> {
+  bank_account_masked: string | null;
+  phase_missed: PublicHealthParticipantRecord['phase_missed'];
+  attendance: Pick<PublicHealthAttendanceMark, 'held_on' | 'programme' | 'points'>[];
+  level_history: Pick<PublicHealthLevelChange, 'id' | 'level' | 'effective_from' | 'effective_to'>[];
 }

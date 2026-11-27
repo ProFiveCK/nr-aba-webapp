@@ -109,6 +109,9 @@ export const PERMISSIONS = {
   // changed. The officer tick (manage) covers this too.
   PUBLIC_HEALTH_ASSESS: 'public_health_assess',
   PUBLIC_HEALTH_REVIEW: 'public_health_review',
+  // Worked out from the participant record, never ticked: a participant
+  // linked to this employee account sees their own Fit for Duty details.
+  PUBLIC_HEALTH_SELF: 'public_health_self',
   ADMIN: 'admin',
   // App-level access. A single `role` column could not express someone who is
   // simultaneously an ABA preparer, a reviewer and a banking officer; these can

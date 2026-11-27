@@ -10,7 +10,7 @@ import { compareCells, useTableSort } from '../../lib/tableSort';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import { parseCsvRows } from '../../lib/utils';
 import { printReport, escapeHtml } from '../../lib/print';
-import { LEVELS, attendedText, formatBsbInput, money, useFitForDutyAccess } from '../../features/public-health/format';
+import { LEVELS, attendedText, formatBsbInput, matchesSearch, money, useFitForDutyAccess } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
@@ -57,6 +57,7 @@ export function Participants() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
   const [levelFilter, setLevelFilter] = useState<'all' | PublicHealthTierCode>('all');
+  const [department, setDepartment] = useState('all');
   const [focus, setFocus] = useState<Focus>('all');
   const { sort, toggle } = useTableSort<SortKey>({ key: 'full_name', direction: 'asc' });
   const [adding, setAdding] = useState(false);
@@ -88,20 +89,21 @@ export function Participants() {
   }), [active]);
 
   const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase();
     const list = participants.filter((p) =>
       (statusFilter === 'all' || p.status === statusFilter)
       && (levelFilter === 'all' || p.current_level === levelFilter)
+      && (department === 'all' || (p.department_label ?? '') === department)
       && matchesFocus(p, focus)
-      && (!term || `${p.full_name} ${p.village || ''} ${p.workplace || ''} ${p.external_ref || ''} ${p.phone || ''}`.toLowerCase().includes(term)));
+      && matchesSearch(p, search));
     const value = (p: PublicHealthParticipant) => {
       if (sort.key === 'phase') return p.ready_level ? 2 : p.phase.held ? p.phase.attended / p.phase.held : null;
       if (sort.key === 'current_level') return LEVELS.indexOf(p.current_level);
       return p[sort.key];
     };
     return [...list].sort((a, b) => compareCells(value(a), value(b), sort.direction) || a.full_name.localeCompare(b.full_name));
-  }, [participants, search, statusFilter, levelFilter, focus, sort]);
-  const pages = usePagination(filtered, `${search}|${statusFilter}|${levelFilter}|${focus}`);
+  }, [participants, search, statusFilter, levelFilter, department, focus, sort]);
+  const pages = usePagination(filtered, `${search}|${statusFilter}|${levelFilter}|${department}|${focus}`);
+  const departments = useMemo(() => [...new Set(participants.map((p) => p.department_label).filter(Boolean) as string[])].sort(), [participants]);
 
   const onImportFile = async (file: File) => {
     try {
@@ -118,7 +120,8 @@ export function Participants() {
       const villageIdx = columnIndex(header, ['village', 'district', 'area'], ['village', 'district']);
       const refIdx = columnIndex(header, ['ref', 'reference', 'external ref', 'id'], ['reference']);
       const phoneIdx = columnIndex(header, ['phone', 'mobile', 'phone number'], ['phone', 'mobile']);
-      const workIdx = columnIndex(header, ['workplace', 'employer', 'department', 'ministry'], ['workplace', 'employer']);
+      const workIdx = columnIndex(header, ['workplace', 'employer', 'ministry'], ['workplace', 'employer']);
+      const deptIdx = columnIndex(header, ['department', 'department code', 'dept', 'dept code', 'department head'], ['department code', 'dept code']);
       const hasHeader = nameIdx >= 0 || bsbIdx >= 0 || acctIdx >= 0;
       const cell = (row: string[], idx: number, fallback: number | null) => String((idx >= 0 ? row[idx] : fallback !== null && !hasHeader ? row[fallback] : '') ?? '').trim();
       const people = rows.slice(hasHeader ? 1 : 0).map((row) => ({
@@ -130,6 +133,7 @@ export function Participants() {
         external_ref: cell(row, refIdx, 4),
         phone: cell(row, phoneIdx, null),
         workplace: cell(row, workIdx, null),
+        department_code: cell(row, deptIdx, null).replace(/\D/g, '').slice(0, 2),
       })).filter((p) => p.full_name);
       if (!people.length) {
         addToast('No participant rows were found in the CSV.', 'error');
@@ -147,14 +151,14 @@ export function Participants() {
 
   const handlePrint = () => {
     const e = (v: unknown) => escapeHtml(String(v ?? ''));
-    const rows = filtered.map((p) => `<tr><td>${e(p.full_name)}${p.external_ref ? `<div style="color:#6b7280;font-size:10px">${e(p.external_ref)}</div>` : ''}</td>`
-      + `<td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
+    const rows = filtered.map((p) => `<tr><td>${e(p.participant_code)}</td><td>${e(p.full_name)}${p.external_ref ? `<div style="color:#6b7280;font-size:10px">${e(p.external_ref)}</div>` : ''}</td>`
+      + `<td>${e(p.department_label)}</td><td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
       + `<td>${attendedText(p.phase)}</td><td>${formatDate(p.last_attended_on)}</td>`
       + (isManager ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
       + `<td>${p.status}</td></tr>`).join('');
     const scope = [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
     const body = `<h1>Fit for Duty participants</h1><div class="meta">${filtered.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
-      + `<table><thead><tr><th>Name</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
     printReport('Fit for Duty participants', body);
   };
 
@@ -193,7 +197,7 @@ export function Participants() {
             aria-label="Search participants"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, village, workplace, reference"
+            placeholder="Search ID, name, department, village"
             className="wellness-input min-w-0 flex-1 sm:max-w-sm"
           />
           <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="wellness-input">
@@ -201,6 +205,12 @@ export function Participants() {
             <option value="inactive">Inactive</option>
             <option value="all">All statuses</option>
           </select>
+          {departments.length > 0 && (
+            <select aria-label="Filter by department" value={department} onChange={(e) => setDepartment(e.target.value)} className="wellness-input max-w-56">
+              <option value="all">All departments</option>
+              {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          )}
           <select aria-label="Filter by level" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value as typeof levelFilter)} className="wellness-input">
             <option value="all">All levels</option>
             {LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
@@ -237,7 +247,7 @@ export function Participants() {
                   <tr key={p.id} className="cursor-pointer hover:bg-[#f5f8fc]" onClick={() => navigate(`/fit-for-duty/participants/${p.id}`)}>
                     <td className="px-3 py-2">
                       <Link to={`/fit-for-duty/participants/${p.id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
-                      <div className="text-xs text-gray-500">{[p.village, p.workplace, p.external_ref].filter(Boolean).join(' · ') || '—'}</div>
+                      <div className="text-xs text-gray-500"><span className="font-mono">{p.participant_code}</span>{[p.department_label, p.village].filter(Boolean).map((v) => ` · ${v}`).join('')}</div>
                     </td>
                     <td className="px-3 py-2">
                       {isManager ? (
@@ -282,7 +292,7 @@ export function Participants() {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate font-semibold text-gray-900">{p.full_name}</h3>
-                  <p className="mt-0.5 text-xs text-gray-500">{[p.village, p.workplace].filter(Boolean).join(' · ') || 'Village not set'}</p>
+                  <p className="mt-0.5 text-xs text-gray-500">{[p.participant_code, p.department_label, p.village].filter(Boolean).join(' · ')}</p>
                 </div>
                 <LevelBadge level={p.current_level} />
               </div>

@@ -7,7 +7,7 @@ import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
-import { METHOD_TEXT, attendedText, looksLikeCard } from '../../features/public-health/format';
+import { METHOD_TEXT, attendedText, looksLikeCard, matchesSearch } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { prepareSound, signal, useQrScanner } from './scanner';
 import { printRegister } from './printing';
@@ -57,7 +57,7 @@ export function SessionRegister() {
       setResult({
         tone: r.result === 'recorded' ? 'good' : 'warn',
         title: r.result === 'recorded' ? p.full_name : `${p.full_name} is already in`,
-        detail: `${p.current_level} · Phase ${p.phase.number}: ${attendedText(p.phase)}${r.recorded_at ? ` · in at ${timeOf(r.recorded_at)}` : ''}`,
+        detail: `${p.participant_code} · ${p.current_level} · Phase ${p.phase.number}: ${attendedText(p.phase)}${r.recorded_at ? ` · in at ${timeOf(r.recorded_at)}` : ''}`,
         ready: p.ready_level,
       });
       signal(r.result === 'recorded');
@@ -102,9 +102,8 @@ export function SessionRegister() {
 
   const present = useMemo(() => new Set(session?.attendance?.map((a) => a.participant_id)), [session]);
   const matches = useMemo(() => {
-    const term = text.trim().toLowerCase();
-    if (term.length < 2 || looksLikeCard(text)) return [];
-    return people.filter((p) => `${p.full_name} ${p.external_ref || ''} ${p.village || ''}`.toLowerCase().includes(term)).slice(0, 6);
+    if (text.trim().length < 2 || looksLikeCard(text)) return [];
+    return people.filter((p) => matchesSearch(p, text)).slice(0, 6);
   }, [people, text]);
 
   const submit = (e: FormEvent) => {
@@ -188,8 +187,8 @@ export function SessionRegister() {
             type="search"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            aria-label="Name or card code"
-            placeholder="Name or code"
+            aria-label="Name, ID or card code"
+            placeholder="Name or ID"
             autoComplete="off"
             className="wellness-input min-w-0 flex-1"
           />
@@ -204,7 +203,7 @@ export function SessionRegister() {
                   <button type="button" disabled={present.has(p.id)} onClick={() => { prepareSound(); record({ participant_id: p.id }); }}
                     className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm hover:bg-[#f5f8fc] disabled:text-gray-400">
                     <span className="font-medium">{p.full_name}</span>
-                    <span className="truncate text-xs text-gray-500">{[p.village, p.external_ref].filter(Boolean).join(' · ')}</span>
+                    <span className="truncate text-xs text-gray-500">{[p.participant_code, p.department_label].filter(Boolean).join(' · ')}</span>
                     {present.has(p.id) ? <span className="ml-auto text-xs font-semibold text-emerald-700">In</span> : <LevelBadge level={p.current_level} className="ml-auto" />}
                   </button>
                 </li>
@@ -228,7 +227,7 @@ export function SessionRegister() {
               <li key={a.participant_id} className="flex items-center gap-3 py-2.5">
                 <div className="min-w-0 flex-1">
                   <Link to={`/fit-for-duty/participants/${a.participant_id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{a.full_name}</Link>
-                  <div className="truncate text-xs text-gray-500">{[a.village, a.external_ref].filter(Boolean).join(' · ')}</div>
+                  <div className="truncate text-xs text-gray-500">{[a.participant_code, a.village].filter(Boolean).join(' · ')}</div>
                 </div>
                 <LevelBadge level={a.current_level} />
                 <div className="w-20 text-right text-xs tabular-nums text-gray-500">{timeOf(a.recorded_at)}<div>{METHOD_TEXT[a.method]}</div></div>

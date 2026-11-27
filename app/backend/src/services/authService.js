@@ -168,15 +168,19 @@ export function hasPermission(permissions, permission) {
 /**
  * Each account's capabilities in one query, one list per id, in order: its
  * ticks, plus the Leave rights worked out from Leave settings (HR officer from
- * an active assignment, approver from a nomination). Either also opens the
- * Leave app.
+ * an active assignment, approver from a nomination; either also opens the
+ * Leave app), plus My Fit for Duty for an active participant linked to the
+ * account's employee record.
  */
 export async function loadCapabilitiesFor(reviewerIds) {
   if (!reviewerIds.length) return [];
   const { rows } = await pool.query(
     `SELECT reviewer_id, capability FROM reviewer_capabilities WHERE reviewer_id = ANY($1::uuid[]) AND capability = ANY($2::text[])
      UNION SELECT s.reviewer_id, '${PERMISSIONS.HR_OFFICER}' FROM hr_access_scopes s WHERE s.reviewer_id = ANY($1::uuid[]) AND ${activeScopeSql()}
-     UNION SELECT r.id, '${PERMISSIONS.HR_LEAVE_APPROVE}' FROM reviewers r WHERE r.id = ANY($1::uuid[]) AND ${approverHolderSql('r.id')}`,
+     UNION SELECT r.id, '${PERMISSIONS.HR_LEAVE_APPROVE}' FROM reviewers r WHERE r.id = ANY($1::uuid[]) AND ${approverHolderSql('r.id')}
+     UNION SELECT e.reviewer_id, '${PERMISSIONS.PUBLIC_HEALTH_SELF}' FROM hr_employees e
+             JOIN public_health_participants p ON p.employee_id = e.id AND p.status = 'active'
+            WHERE e.reviewer_id = ANY($1::uuid[])`,
     // Only ticks the account page offers count, so approver and HR officer
     // can come from Leave settings alone.
     [reviewerIds, ALL_CAPABILITIES]
@@ -243,9 +247,10 @@ export function reviewerSummary(row, allowedBankPresets = DEFAULT_BANK_PRESETS, 
     if (capability !== PERMISSIONS.ADMIN) permissions[capability] = true;
   }
   if (row.account_type === 'employee') {
-    // Writes refuse anything else; requireAuth also fences these accounts into Leave.
+    // Writes refuse anything else; requireAuth also fences these accounts into
+    // Leave, Policies and their own Fit for Duty record.
     for (const key of Object.keys(permissions)) {
-      if (!isLeaveOnlyKey(key)) delete permissions[key];
+      if (!isLeaveOnlyKey(key) && key !== PERMISSIONS.PUBLIC_HEALTH_SELF) delete permissions[key];
     }
   } else {
     const stored = parsePermissions(row.permissions);
@@ -283,10 +288,11 @@ export function reviewerSummary(row, allowedBankPresets = DEFAULT_BANK_PRESETS, 
   };
 }
 
-// Where a Leave-only (employee) login may go: Leave, and the Policies &
-// Procedures library, which every signed-in account reads. Writing policies
-// takes ticks such a login can never hold.
-const EMPLOYEE_AREAS = ['/api/hr', '/api/policies'];
+// Where a Leave-only (employee) login may go: Leave, the Policies &
+// Procedures library, which every signed-in account reads, and their own Fit
+// for Duty record when they are a participant. Writing policies takes ticks
+// such a login can never hold.
+const EMPLOYEE_AREAS = ['/api/hr', '/api/policies', '/api/public-health/me'];
 
 // All a session that still has to change its password may reach.
 const PASSWORD_CHANGE_PATHS = new Set([

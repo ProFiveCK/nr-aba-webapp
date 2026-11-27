@@ -1,0 +1,341 @@
+/**
+ * Fit for Duty attendance: programmes, the sessions they hold, who came, the
+ * participant cards scanned at the door, and the single participant record.
+ *
+ * Mounted inside the public-health router. Attendance staff (assess) scan
+ * cards and keep registers; officers (manage) also set up programmes and
+ * reissue cards. Bank details never pass through here.
+ */
+import express from 'express';
+import { body, param, query, handleValidation } from '../middleware/validation.js';
+import { pool } from '../db.js';
+import { withTransaction } from '../lib/transaction.js';
+import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
+import { ServiceError, badRequest, notFound } from '../lib/serviceError.js';
+import { requirePermission } from '../services/authService.js';
+import { recordAudit } from '../services/auditService.js';
+import { PERMISSIONS } from '../config.js';
+import { cardLabel, newCardCode, participantCode, readCardCode } from '../lib/fitForDutyRules.js';
+import { loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
+
+const router = express.Router();
+const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
+const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
+const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
+
+const cleanText = (value) => {
+  if (value === undefined) return undefined;
+  const text = value === null ? '' : String(value).trim();
+  return text || null;
+};
+
+// ===== Programmes =====
+
+const PROGRAMME_SQL = `
+  SELECT pr.*, COALESCE(st.sessions_held, 0) AS sessions_held, st.last_held_on, COALESCE(st.attendances, 0) AS attendances
+    FROM public_health_programmes pr
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS sessions_held, max(s.held_on) AS last_held_on, sum(c.n)::int AS attendances
+        FROM public_health_sessions s
+        JOIN LATERAL (SELECT count(*)::int AS n FROM public_health_attendance a WHERE a.session_id = s.id) c ON c.n > 0
+       WHERE s.programme_id = pr.id
+    ) st ON TRUE`;
+
+async function getProgramme(id, db = pool) {
+  const { rows: [row] } = await db.query(`${PROGRAMME_SQL} WHERE pr.id = $1`, [id]);
+  return row || null;
+}
+
+const duplicateName = (err) => {
+  if (err.code === '23505') return new ServiceError(409, 'There is already a programme with this name.');
+  return err;
+};
+
+const programmeValidators = (creating) => [
+  creating
+    ? body('name').isString().trim().notEmpty().isLength({ max: 80 }).withMessage('Give the programme a name.')
+    : body('name').optional().isString().trim().notEmpty().isLength({ max: 80 }).withMessage('Give the programme a name.'),
+  body('schedule').optional({ nullable: true }).isString().isLength({ max: 80 }),
+  body('location').optional({ nullable: true }).isString().isLength({ max: 80 }),
+  body('points').optional().isInt({ min: 1, max: 10 }).withMessage('Points are 1 to 10.'),
+  body('active').optional().isBoolean(),
+];
+
+function programmeFields(source) {
+  const fields = collectUpdates(source, ['name', 'schedule', 'location', 'points', 'active']);
+  for (const key of ['name', 'schedule', 'location']) if (key in fields) fields[key] = cleanText(fields[key]);
+  if ('points' in fields) fields.points = Number(fields.points);
+  if ('active' in fields) fields.active = fields.active === true || fields.active === 'true';
+  return fields;
+}
+
+router.get('/programmes', STAFF, async (_req, res) => {
+  const { rows } = await pool.query(`${PROGRAMME_SQL} ORDER BY pr.active DESC, lower(pr.name)`);
+  res.json(rows);
+});
+
+router.get('/programmes/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  const programme = await getProgramme(req.params.id);
+  if (!programme) throw notFound('Programme not found.');
+  res.json(programme);
+});
+
+router.post('/programmes', MANAGE, programmeValidators(true), async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  const fields = { ...programmeFields(req.body), created_by: req.user.id };
+  delete fields.active;
+  const columns = Object.keys(fields);
+  const { rows: [created] } = await pool.query(
+    `INSERT INTO public_health_programmes (${columns.join(', ')})
+     VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
+    Object.values(fields)
+  ).catch((err) => { throw duplicateName(err); });
+  const programme = await getProgramme(created.id);
+  await recordAudit({
+    actor: req.user, action: 'public_health.programme.created', entityType: 'public_health_programme', entityId: programme.id,
+    after: programmeFields(programme),
+  });
+  res.status(201).json(programme);
+});
+
+router.patch('/programmes/:id', MANAGE, [param('id').isUUID(), ...programmeValidators(false)], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  const before = await getProgramme(req.params.id);
+  if (!before) throw notFound('Programme not found.');
+  const updates = programmeFields(req.body);
+  if (Object.keys(updates).length) {
+    const { clause, values } = buildUpdateAssignments(updates, 1);
+    await pool.query(`UPDATE public_health_programmes SET ${clause}, updated_at = NOW() WHERE id = $1`, [before.id, ...values])
+      .catch((err) => { throw duplicateName(err); });
+  }
+  const after = await getProgramme(before.id);
+  await recordAudit({
+    actor: req.user, action: 'public_health.programme.updated', entityType: 'public_health_programme', entityId: before.id,
+    before: Object.fromEntries(Object.keys(updates).map((key) => [key, before[key]])),
+    after: Object.fromEntries(Object.keys(updates).map((key) => [key, after[key]])),
+  });
+  res.json(after);
+});
+
+// ===== Sessions =====
+
+const SESSION_SQL = `
+  SELECT s.id, s.programme_id, s.held_on, s.points, s.created_at,
+         pr.name AS programme, pr.location, pr.schedule,
+         r.display_name AS opened_by,
+         (SELECT count(*)::int FROM public_health_attendance a WHERE a.session_id = s.id) AS attended
+    FROM public_health_sessions s
+    JOIN public_health_programmes pr ON pr.id = s.programme_id
+    LEFT JOIN reviewers r ON r.id = s.created_by`;
+
+async function getSession(id, db = pool) {
+  const { rows: [session] } = await db.query(`${SESSION_SQL} WHERE s.id = $1`, [id]);
+  if (!session) return null;
+  const { rows: attendance } = await db.query(
+    `SELECT a.participant_id, a.method, a.recorded_at, r.display_name AS recorded_by,
+            p.full_name, p.participant_no, p.external_ref, p.village, p.status,
+            COALESCE((SELECT level FROM public_health_participant_levels l
+                       WHERE l.participant_id = p.id AND l.effective_to IS NULL
+                       ORDER BY l.effective_from DESC LIMIT 1), 'LV1') AS current_level
+       FROM public_health_attendance a
+       JOIN public_health_participants p ON p.id = a.participant_id
+       LEFT JOIN reviewers r ON r.id = a.recorded_by
+      WHERE a.session_id = $1
+      ORDER BY a.recorded_at DESC`,
+    [id]
+  );
+  return {
+    ...session,
+    attendance: attendance.map(({ participant_no: number, ...row }) => ({ ...row, participant_code: participantCode(number) })),
+  };
+}
+
+router.get(
+  '/sessions',
+  STAFF,
+  [query('programme_id').optional().isUUID(), query('from').optional().isISO8601({ strict: true }), query('to').optional().isISO8601({ strict: true })],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const { rows } = await pool.query(
+      `${SESSION_SQL}
+        WHERE ($1::uuid IS NULL OR s.programme_id = $1)
+          AND ($2::date IS NULL OR s.held_on >= $2)
+          AND ($3::date IS NULL OR s.held_on <= $3)
+        ORDER BY s.held_on DESC, pr.name`,
+      [req.query.programme_id || null, req.query.from || null, req.query.to || null]
+    );
+    res.json(rows);
+  }
+);
+
+// Opens a programme's session for a day, or returns the one already open, so
+// two phones at the same door share one register.
+router.post(
+  '/sessions',
+  STAFF,
+  [body('programme_id').isUUID().withMessage('Choose a programme.'), body('held_on').optional().isISO8601({ strict: true }).withMessage('Choose a date.')],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const id = await withTransaction(pool, async (client) => {
+      const { rows: [programme] } = await client.query(
+        `SELECT id, points, active, ${TODAY_SQL} AS today FROM public_health_programmes WHERE id = $1`, [req.body.programme_id]);
+      if (!programme) throw notFound('Programme not found.');
+      const heldOn = req.body.held_on ? String(req.body.held_on).slice(0, 10) : programme.today;
+      if (heldOn > programme.today) throw badRequest('A session cannot be in the future.');
+      const { rows: [existing] } = await client.query(
+        'SELECT id FROM public_health_sessions WHERE programme_id = $1 AND held_on = $2', [programme.id, heldOn]);
+      if (existing) return existing.id;
+      if (!programme.active) throw badRequest('This programme is no longer running.');
+      const { rows: [created] } = await client.query(
+        `INSERT INTO public_health_sessions (programme_id, held_on, points, created_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (programme_id, held_on) DO UPDATE SET programme_id = EXCLUDED.programme_id
+         RETURNING id`,
+        [programme.id, heldOn, programme.points, req.user.id]
+      );
+      return created.id;
+    });
+    res.status(201).json(await getSession(id));
+  }
+);
+
+router.get('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  const session = await getSession(req.params.id);
+  if (!session) throw notFound('Session not found.');
+  res.json(session);
+});
+
+// Only an empty session can go: one with attendance is part of people's pay.
+router.delete('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  await withTransaction(pool, async (client) => {
+    const { rows: [session] } = await client.query('SELECT id FROM public_health_sessions WHERE id = $1 FOR UPDATE', [req.params.id]);
+    if (!session) throw notFound('Session not found.');
+    const { rows: [{ n }] } = await client.query('SELECT count(*)::int AS n FROM public_health_attendance WHERE session_id = $1', [session.id]);
+    if (n) throw badRequest('Remove everyone from the register before deleting the session.');
+    await client.query('DELETE FROM public_health_sessions WHERE id = $1', [session.id]);
+  });
+  res.status(204).end();
+});
+
+/** What a scan shows at the door: who it was and how their phase stands. */
+function scanPayload(summary) {
+  const { id, full_name, participant_code, department_label, village, current_level, card, phase, ready_level } = summary;
+  return { id, full_name, participant_code, department_label, village, current_level, card, phase, ready_level };
+}
+
+// Records one person at a session, from their card or by name. Scanning the
+// same card twice is not an error: the reply says they were already in.
+router.post(
+  '/sessions/:id/attendance',
+  STAFF,
+  [param('id').isUUID(), body('card').optional().isString().isLength({ max: 60 }), body('participant_id').optional().isUUID()],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const byCard = req.body.card !== undefined;
+    if (!byCard && !req.body.participant_id) throw badRequest('Scan a card or choose a participant.');
+    const outcome = await withTransaction(pool, async (client) => {
+      const { rows: [session] } = await client.query(
+        `SELECT s.id, s.held_on, pr.name AS programme FROM public_health_sessions s
+           JOIN public_health_programmes pr ON pr.id = s.programme_id WHERE s.id = $1`, [req.params.id]);
+      if (!session) throw notFound('Session not found.');
+      let participant;
+      if (byCard) {
+        const code = readCardCode(req.body.card);
+        if (!code) throw badRequest('This is not a Fit for Duty card.');
+        ({ rows: [participant] } = await client.query('SELECT id, full_name, status FROM public_health_participants WHERE card_code = $1', [code]));
+        if (!participant) throw notFound('Card not recognised. It may have been replaced.');
+      } else {
+        ({ rows: [participant] } = await client.query('SELECT id, full_name, status FROM public_health_participants WHERE id = $1', [req.body.participant_id]));
+        if (!participant) throw notFound('Participant not found.');
+      }
+      if (participant.status !== 'active') throw badRequest(`${participant.full_name} is inactive.`);
+      const { rows: [mark] } = await client.query(
+        `INSERT INTO public_health_attendance (session_id, participant_id, method, recorded_by)
+         VALUES ($1, $2, $3, $4) ON CONFLICT (session_id, participant_id) DO NOTHING
+         RETURNING recorded_at`,
+        [session.id, participant.id, byCard ? 'scan' : 'name', req.user.id]
+      );
+      if (mark) return { session, participant, recorded: true };
+      const { rows: [earlier] } = await client.query(
+        'SELECT recorded_at FROM public_health_attendance WHERE session_id = $1 AND participant_id = $2', [session.id, participant.id]);
+      return { session, participant, recorded: false, recordedAt: earlier.recorded_at };
+    });
+    const { session, participant, recorded } = outcome;
+    if (recorded) {
+      await recordAudit({
+        actor: req.user, action: 'public_health.attendance.recorded', entityType: 'public_health_participant', entityId: participant.id,
+        after: { session_id: session.id, programme: session.programme, held_on: session.held_on, method: byCard ? 'scan' : 'name' },
+      });
+    }
+    const [summary] = await loadParticipantSummaries(pool, { participantId: participant.id });
+    res.status(recorded ? 201 : 200).json({
+      result: recorded ? 'recorded' : 'already',
+      recorded_at: outcome.recordedAt ?? null,
+      participant: scanPayload(summary),
+      session: await getSession(session.id),
+    });
+  }
+);
+
+router.delete(
+  '/sessions/:id/attendance/:participantId',
+  STAFF,
+  [param('id').isUUID(), param('participantId').isUUID()],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const { rows: [removed] } = await pool.query(
+      `DELETE FROM public_health_attendance a USING public_health_sessions s, public_health_programmes pr
+        WHERE a.session_id = $1 AND a.participant_id = $2 AND s.id = a.session_id AND pr.id = s.programme_id
+        RETURNING s.held_on, pr.name AS programme, a.method, a.recorded_at`,
+      [req.params.id, req.params.participantId]
+    );
+    if (!removed) throw notFound('That person is not on this register.');
+    await recordAudit({
+      actor: req.user, action: 'public_health.attendance.removed', entityType: 'public_health_participant', entityId: req.params.participantId,
+      before: { session_id: req.params.id, ...removed },
+    });
+    res.json(await getSession(req.params.id));
+  }
+);
+
+// ===== Participant record and card =====
+
+router.get('/participants/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  const record = await loadParticipantRecord(pool, req.params.id, req.user);
+  if (!record) throw notFound('Participant not found.');
+  res.json(record);
+});
+
+// A lost card is replaced with a new code; the old card stops working.
+router.post('/participants/:id/card', MANAGE, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  const { before, after } = await withTransaction(pool, async (client) => {
+    const { rows: [existing] } = await client.query('SELECT id, card_code FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
+    if (!existing) throw notFound('Participant not found.');
+    for (let attempt = 0; ; attempt += 1) {
+      const code = newCardCode();
+      try {
+        await client.query('SAVEPOINT new_card');
+        await client.query(
+          `UPDATE public_health_participants SET card_code = $1, card_issued_on = ${TODAY_SQL}, updated_at = NOW() WHERE id = $2`,
+          [code, existing.id]
+        );
+        await client.query('RELEASE SAVEPOINT new_card');
+        return { before: existing.card_code, after: code };
+      } catch (err) {
+        await client.query('ROLLBACK TO SAVEPOINT new_card');
+        if (err.constraint !== 'idx_ph_participants_card' || attempt >= 5) throw err;
+      }
+    }
+  });
+  await recordAudit({
+    actor: req.user, action: 'public_health.card.reissued', entityType: 'public_health_participant', entityId: req.params.id,
+    before: { card: cardLabel(before) }, after: { card: cardLabel(after) },
+  });
+  res.json(await loadParticipantRecord(pool, req.params.id, req.user));
+});
+
+export default router;

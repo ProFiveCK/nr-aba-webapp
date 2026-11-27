@@ -1,0 +1,516 @@
+/**
+ * Fit for Duty attendance against a real Postgres: programmes and sessions,
+ * scanning cards at the door, the phase rule that makes someone ready to move
+ * up, pay runs that leave out people who came to nothing, what attendance
+ * staff may and may not see, and the removal of the old health records.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test, { after, before, beforeEach, describe } from 'node:test';
+import { connectTestDatabase, skipWithoutDatabase } from '../test-support/database.js';
+import { createAccount, lastAudit, prepareRoutes, startApp } from '../test-support/http.js';
+
+describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
+  let pool;
+  let app;
+  let officer;
+  let staff;
+  let today;
+  let daysAgo;
+  let purgeHealthAudit;
+
+  const as = (account) => (method, path, body) => app.call(method, `/api/public-health${path}`, { token: account.token, body });
+  let officerCall;
+  let staffCall;
+
+  async function reset() {
+    await pool.query('DELETE FROM public_health_pay_periods');
+    await pool.query('DELETE FROM public_health_sessions');
+    await pool.query('DELETE FROM public_health_programmes');
+    await pool.query('DELETE FROM public_health_participants');
+    await pool.query('UPDATE public_health_tiers SET monthly_amount = 0');
+    await pool.query('UPDATE public_health_settings SET department_code = NULL, phase_weeks = 12, attendance_percent = 100 WHERE id = TRUE');
+    await pool.query("DELETE FROM batch_reviews WHERE batch_id IN (SELECT batch_id FROM batch_archives WHERE workflow_type = 'public_health')");
+    await pool.query("DELETE FROM batch_archives WHERE workflow_type = 'public_health'");
+  }
+
+  async function addParticipant(fields = {}) {
+    const res = await officerCall('POST', '/participants', {
+      full_name: 'Test Participant', bank_bsb: '064-000', bank_account: '12345678', ...fields,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json;
+  }
+
+  async function addProgramme(name = 'Walking group', fields = {}) {
+    const res = await officerCall('POST', '/programmes', { name, ...fields });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json;
+  }
+
+  async function openSession(programmeId, heldOn = today, call = staffCall) {
+    const res = await call('POST', '/sessions', { programme_id: programmeId, held_on: heldOn });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json;
+  }
+
+  const scan = (sessionId, card, call = staffCall) => call('POST', `/sessions/${sessionId}/attendance`, { card });
+  const byName = (sessionId, participantId, call = staffCall) => call('POST', `/sessions/${sessionId}/attendance`, { participant_id: participantId });
+  const summaryOf = async (id, call = officerCall) => (await call('GET', '/participants')).json.find((p) => p.id === id);
+  /** Puts a participant at their current level since `days` ago. */
+  const levelSince = (participantId, days) => pool.query(
+    "UPDATE public_health_participant_levels SET effective_from = NOW() - make_interval(days => $2) WHERE participant_id = $1 AND effective_to IS NULL",
+    [participantId, days]);
+
+  before(async () => {
+    pool = await connectTestDatabase();
+    ({ purgeHealthAudit } = await import('../db.js'));
+    prepareRoutes();
+    const { default: router } = await import('./public-health.js');
+    app = await startApp({ '/api/public-health': router });
+    officer = await createAccount(pool, 'ffd-officer@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
+    staff = await createAccount(pool, 'ffd-staff@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'] });
+    officerCall = as(officer);
+    staffCall = as(staff);
+    today = (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date::text AS d")).rows[0].d;
+    daysAgo = async (n) => (await pool.query(`SELECT ((NOW() AT TIME ZONE 'Pacific/Nauru')::date - $1::int)::text AS d`, [n])).rows[0].d;
+  });
+  after(async () => {
+    await reset();
+    await app?.close();
+    await pool?.end();
+  });
+  beforeEach(reset);
+
+  test('the officer sets up programmes; attendance staff can only read them', async () => {
+    const walking = await addProgramme('Walking group', { schedule: 'Mon & Thu 5 pm', location: 'Oval', points: 2 });
+    assert.deepEqual([walking.points, walking.active, walking.sessions_held], [2, true, 0]);
+    assert.equal((await officerCall('POST', '/programmes', { name: 'walking GROUP' })).status, 409, 'names are unique, whatever the case');
+    assert.equal((await officerCall('POST', '/programmes', { name: 'Zumba', points: 11 })).status, 422);
+    assert.equal((await staffCall('POST', '/programmes', { name: 'Zumba' })).status, 403);
+    assert.equal((await staffCall('GET', '/programmes')).json.length, 1);
+
+    const edited = await officerCall('PATCH', `/programmes/${walking.id}`, { points: 1, active: false });
+    assert.deepEqual([edited.json.points, edited.json.active], [1, false]);
+    assert.ok(await lastAudit(pool, 'public_health.programme.updated', walking.id));
+    assert.equal((await staffCall('PATCH', `/programmes/${walking.id}`, { active: true })).status, 403);
+    assert.equal((await staffCall('POST', '/sessions', { programme_id: walking.id })).status, 400, 'a programme no longer running opens no sessions');
+  });
+
+  test('scanning a card records attendance once, and says so the second time', async () => {
+    const p = await addParticipant({ full_name: 'Mere Scan' });
+    assert.match(p.card, /^FFD-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
+    const session = await openSession((await addProgramme()).id);
+
+    const first = await scan(session.id, p.card);
+    assert.equal(first.status, 201, JSON.stringify(first.json));
+    assert.equal(first.json.result, 'recorded');
+    assert.equal(first.json.participant.full_name, 'Mere Scan');
+    assert.equal(first.json.participant.phase.attended, 1);
+    assert.equal('bank_account' in first.json.participant, false);
+    assert.equal(first.json.session.attended, 1);
+    assert.equal(first.json.session.attendance[0].method, 'scan');
+    assert.ok(await lastAudit(pool, 'public_health.attendance.recorded', p.id));
+
+    const again = await scan(session.id, p.card.toLowerCase().replace(/-/g, ' '));
+    assert.equal(again.status, 200);
+    assert.equal(again.json.result, 'already');
+    assert.ok(again.json.recorded_at);
+    assert.equal(again.json.session.attended, 1);
+  });
+
+  test('unknown, replaced and inactive cards are refused and record nothing', async () => {
+    const p = await addParticipant({ full_name: 'Card Holder' });
+    const session = await openSession((await addProgramme()).id);
+    assert.equal((await scan(session.id, 'FFD-2222-2222')).status, 404);
+    assert.equal((await scan(session.id, 'https://example.com')).status, 400);
+
+    assert.equal((await staffCall('POST', `/participants/${p.id}/card`)).status, 403);
+    const reissued = await officerCall('POST', `/participants/${p.id}/card`);
+    assert.equal(reissued.status, 200);
+    assert.notEqual(reissued.json.card, p.card);
+    assert.ok(await lastAudit(pool, 'public_health.card.reissued', p.id));
+    assert.equal((await scan(session.id, p.card)).status, 404, 'the old card stops working');
+    assert.equal((await scan(session.id, reissued.json.card)).status, 201);
+
+    const other = await addParticipant({ full_name: 'Gone Away' });
+    await officerCall('DELETE', `/participants/${other.id}`);
+    const inactive = await scan(session.id, other.card);
+    assert.equal(inactive.status, 400);
+    assert.match(inactive.json.message, /inactive/);
+    assert.equal((await staffCall('GET', `/sessions/${session.id}`)).json.attended, 1);
+  });
+
+  test('two phones share one register; only an empty session can be deleted', async () => {
+    const programme = await addProgramme();
+    const a = await openSession(programme.id);
+    const b = await openSession(programme.id, today, officerCall);
+    assert.equal(a.id, b.id);
+    assert.equal((await staffCall('POST', '/sessions', { programme_id: programme.id, held_on: '2999-01-01' })).status, 400);
+
+    const p = await addParticipant();
+    assert.equal((await byName(a.id, p.id)).status, 201);
+    assert.equal((await staffCall('DELETE', `/sessions/${a.id}`)).status, 400);
+    const removed = await staffCall('DELETE', `/sessions/${a.id}/attendance/${p.id}`);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.json.attended, 0);
+    assert.ok(await lastAudit(pool, 'public_health.attendance.removed', p.id));
+    assert.equal((await staffCall('DELETE', `/sessions/${a.id}/attendance/${p.id}`)).status, 404);
+    assert.equal((await staffCall('DELETE', `/sessions/${a.id}`)).status, 204);
+  });
+
+  test('attending every session of a completed phase makes a participant ready to move up', async () => {
+    await officerCall('PUT', '/settings', { phase_weeks: 1, attendance_percent: 100 });
+    const walking = await addProgramme('Walking group');
+    const cooking = await addProgramme('Cooking class');
+    const ana = await addParticipant({ full_name: 'Ana Every' });
+    const ben = await addParticipant({ full_name: 'Ben Some' });
+    await levelSince(ana.id, 14);
+    await levelSince(ben.id, 14);
+    // Phase 1 is 14 to 8 days ago, phase 2 the week after, phase 3 began today.
+    const s13 = await openSession(walking.id, await daysAgo(13));
+    const s10 = await openSession(cooking.id, await daysAgo(10));
+    await openSession(cooking.id, await daysAgo(9)); // opened, nobody came: counts against no one
+    const s6 = await openSession(walking.id, await daysAgo(6));
+    await byName(s13.id, ana.id);
+    await byName(s10.id, ana.id);
+    await byName(s13.id, ben.id);
+
+    let annie = await summaryOf(ana.id);
+    assert.equal(annie.phase.number, 3);
+    assert.deepEqual(annie.completed_phases.map((p) => [p.held, p.attended, p.met]), [[2, 2, true], [0, 0, false]]);
+    assert.equal(annie.ready_level, 'LV2');
+    assert.equal((await summaryOf(ben.id)).ready_level, null, 'one of two sessions is not every session');
+
+    // Ben makes every session of the next week; Ana's first phase still stands.
+    await byName(s6.id, ben.id);
+    assert.equal((await summaryOf(ben.id)).ready_level, 'LV2');
+    annie = await summaryOf(ana.id);
+    assert.deepEqual(annie.completed_phases.map((p) => [p.held, p.attended, p.met]), [[2, 2, true], [1, 0, false]]);
+    assert.equal(annie.ready_level, 'LV2');
+
+    const record = (await staffCall('GET', `/participants/${ana.id}`)).json;
+    assert.deepEqual(record.attendance.map((a) => a.programme), ['Cooking class', 'Walking group']);
+
+    const moved = await officerCall('PATCH', `/participants/${ana.id}/level`, { level: 'LV2', reason: 'Every session of phase 1' });
+    assert.equal(moved.json.current_level, 'LV2');
+    assert.equal(moved.json.ready_level, null, 'moving up starts the phases again');
+    assert.deepEqual([moved.json.phase.number, moved.json.phase.start], [1, today]);
+  });
+
+  test('the sessions missed this phase are listed on the record', async () => {
+    const walking = await addProgramme('Walking group');
+    const p = await addParticipant({ full_name: 'Sometimes There' });
+    const other = await addParticipant({ full_name: 'Always There' });
+    await levelSince(p.id, 10);
+    const s1 = await openSession(walking.id, await daysAgo(5));
+    const s2 = await openSession(walking.id, await daysAgo(2));
+    await byName(s1.id, p.id);
+    await byName(s1.id, other.id);
+    await byName(s2.id, other.id);
+    const record = (await officerCall('GET', `/participants/${p.id}`)).json;
+    assert.deepEqual([record.phase.held, record.phase.attended, record.phase.on_track], [2, 1, false]);
+    assert.deepEqual(record.phase_missed.map((m) => [m.programme, m.held_on]), [['Walking group', await daysAgo(2)]]);
+  });
+
+  test('a pay run leaves out anyone who came to nothing in the 14 days before, and keeps the officer\'s choice', async () => {
+    await pool.query("UPDATE public_health_tiers SET monthly_amount = CASE code WHEN 'LV1' THEN 100 WHEN 'LV2' THEN 150 ELSE monthly_amount END");
+    const came = await addParticipant({ full_name: 'A Came' });
+    const missed = await addParticipant({ full_name: 'B Missed' });
+    const demoted = await addParticipant({ full_name: 'C Demoted', level: 'LV0' });
+    const session = await openSession((await addProgramme()).id, await daysAgo(3));
+    await byName(session.id, came.id);
+
+    const period = (await officerCall('POST', '/pay-periods', { paid_date: today })).json;
+    const rows = async () => Object.fromEntries((await officerCall('GET', `/pay-periods/${period.id}`)).json.entries
+      .map((e) => [e.full_name, [e.active, e.no_attendance, e.sessions_attended]]));
+    assert.deepEqual(await rows(), {
+      'A Came': [true, false, 1], 'B Missed': [false, true, 0], 'C Demoted': [false, true, 0],
+    });
+
+    // The officer pays B anyway and leaves A out; updating the draft keeps both choices.
+    await officerCall('PUT', `/pay-periods/${period.id}/entries`, {
+      entries: [{ participant_id: missed.id, active: true }, { participant_id: came.id, active: false }, { participant_id: demoted.id, active: true }],
+    });
+    const refreshed = await officerCall('POST', `/pay-periods/${period.id}/refresh`);
+    assert.deepEqual(refreshed.json, { paid: 1, total: 100 });
+    assert.deepEqual(await rows(), {
+      'A Came': [false, false, 1], 'B Missed': [true, true, 0], 'C Demoted': [false, true, 0],
+    });
+
+    // With no sessions held in its window, nobody is left out for attendance.
+    const later = (await officerCall('POST', '/pay-periods', { paid_date: '2999-01-01' })).json;
+    const laterRows = (await officerCall('GET', `/pay-periods/${later.id}`)).json.entries;
+    assert.deepEqual(laterRows.filter((e) => e.active).map((e) => e.full_name).sort(), ['A Came', 'B Missed']);
+    assert.ok(laterRows.every((e) => !e.no_attendance));
+  });
+
+  test('a draft pay run is brought up to date with levels, amounts and new participants', async () => {
+    const a = await addParticipant({ full_name: 'Paid A' });
+    const b = await addParticipant({ full_name: 'Unticked B' });
+    const period = (await officerCall('POST', '/pay-periods', { paid_date: today })).json;
+    await officerCall('PUT', `/pay-periods/${period.id}/entries`, { entries: [{ participant_id: b.id, active: false }] });
+
+    await pool.query("UPDATE public_health_tiers SET monthly_amount = CASE code WHEN 'LV1' THEN 100 WHEN 'LV2' THEN 150 ELSE monthly_amount END");
+    await officerCall('PATCH', `/participants/${a.id}/level`, { level: 'LV2', reason: 'test' });
+    await addParticipant({ full_name: 'Joined C' });
+
+    assert.equal((await staffCall('POST', `/pay-periods/${period.id}/refresh`)).status, 403);
+    const res = await officerCall('POST', `/pay-periods/${period.id}/refresh`);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.deepEqual(res.json, { paid: 2, total: 250 });
+    const entries = (await officerCall('GET', `/pay-periods/${period.id}`)).json.entries;
+    assert.deepEqual(
+      Object.fromEntries(entries.map((e) => [e.full_name, [e.level, e.active, Number(e.amount)]])),
+      { 'Joined C': ['LV1', true, 100], 'Paid A': ['LV2', true, 150], 'Unticked B': ['LV1', false, 100] }
+    );
+    assert.ok(await lastAudit(pool, 'public_health.period.refreshed', period.id));
+
+    await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' });
+    assert.equal((await officerCall('POST', `/pay-periods/${period.id}/refresh`)).status, 400);
+  });
+
+  test('a pay run shows its ABA review, and reopens only once the ABA is rejected', async () => {
+    await addParticipant();
+    const period = (await officerCall('POST', '/pay-periods', { paid_date: today })).json;
+    const run = async () => (await officerCall('GET', '/pay-periods')).json.find((r) => r.id === period.id);
+    const reopen = () => officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'draft' });
+
+    const batchId = randomUUID();
+    await pool.query(
+      `INSERT INTO batch_archives (batch_id, root_batch_id, code, file_name, file_path, checksum, transactions, workflow_type, stage, stage_updated_at)
+       VALUES ($1, $1, $2, 'ph.aba', 'db://test', 'x', $3, 'public_health', 'submitted', NOW())`,
+      [batchId, `PHTEST${Date.now()}`, { period_id: period.id }]
+    );
+    assert.equal((await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' })).status, 200);
+    assert.equal((await officerCall('PATCH', `/pay-periods/${period.id}/status`, { status: 'submitted' })).status, 400, 'submitted once only');
+    assert.equal((await run()).review_stage, 'submitted');
+    assert.equal((await reopen()).status, 400, 'not while awaiting review');
+
+    const review = async (stage, comments) => {
+      await pool.query('UPDATE batch_archives SET stage = $1, stage_updated_at = NOW() WHERE batch_id = $2', [stage, batchId]);
+      await pool.query("INSERT INTO batch_reviews (batch_id, reviewer, status, comments, stage) VALUES ($1, 'Treasury', $2, $3, $2)", [batchId, stage, comments]);
+    };
+    await review('approved', 'OK to pay');
+    assert.equal((await reopen()).status, 400, 'not once approved');
+
+    await review('rejected', 'Wrong paid date');
+    const rejected = await run();
+    assert.deepEqual([rejected.status, rejected.review_stage, rejected.review_comments], ['submitted', 'rejected', 'Wrong paid date']);
+    const reopened = await reopen();
+    assert.equal(reopened.json.status, 'draft');
+    assert.ok(await lastAudit(pool, 'public_health.period.reopened', period.id));
+  });
+
+  test('attendance staff take attendance but never see bank details, levels, pay or settings', async () => {
+    const p = await addParticipant();
+    const seen = await summaryOf(p.id, staffCall);
+    assert.equal(seen.full_name, 'Test Participant');
+    assert.ok(seen.card);
+    for (const key of ['bank_account', 'bank_bsb', 'bank_account_name', 'bank_account_enc', 'card_code']) assert.equal(key in seen, false, key);
+    assert.equal('bank_account' in (await staffCall('GET', `/participants/${p.id}`)).json, false);
+
+    const session = await openSession((await addProgramme()).id);
+    assert.equal((await scan(session.id, p.card)).status, 201);
+
+    assert.equal((await staffCall('POST', '/participants', { full_name: 'Not Mine' })).status, 403);
+    assert.equal((await staffCall('PATCH', `/participants/${p.id}`, { full_name: 'Changed' })).status, 403);
+    assert.equal((await staffCall('PATCH', `/participants/${p.id}/level`, { level: 'LV2', reason: 'x' })).status, 403);
+    assert.equal((await staffCall('GET', '/pay-periods')).status, 403);
+    assert.equal((await staffCall('GET', '/settings')).status, 403);
+    assert.equal((await staffCall('PUT', '/tiers/LV1', { monthly_amount: 1 })).status, 403);
+  });
+
+  test('registration sets the details, the starting level and a card; health notes are not kept', async () => {
+    const p = await addParticipant({
+      date_of_birth: '1985-03-04', sex: 'female', phone: '555 1234', consent_on: today, bank_bsb: '064000',
+      level: 'LV2', health_notes: 'should not be stored',
+    });
+    assert.equal(p.bank_bsb, '064-000', 'a BSB typed without the dash is stored with it');
+    assert.deepEqual([p.current_level, p.enrolled_on, p.card_issued_on], ['LV2', today, today]);
+    assert.equal('health_notes' in p, false);
+    assert.equal((await officerCall('POST', '/participants', { full_name: 'Bad Level', level: 'LV9' })).status, 422);
+
+    const edited = await officerCall('PATCH', `/participants/${p.id}`, { external_ref: 'FFD-001', workplace: 'Treasury', phone: '' });
+    assert.deepEqual([edited.json.external_ref, edited.json.workplace, edited.json.phone], ['FFD-001', 'Treasury', null]);
+    const other = await addParticipant({ full_name: 'Other' });
+    assert.equal((await officerCall('PATCH', `/participants/${other.id}`, { external_ref: 'FFD-001' })).status, 409);
+
+    assert.equal((await officerCall('PATCH', `/participants/${p.id}`, { status: 'removed' })).status, 422);
+    assert.equal((await officerCall('DELETE', `/participants/${p.id}`)).status, 204);
+    assert.equal((await officerCall('PATCH', `/participants/${p.id}`, { status: 'active' })).json.status, 'active');
+  });
+
+  test('deleting the login of whoever took attendance keeps the records', async () => {
+    const temp = await createAccount(pool, 'ffd-temp@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
+    const call = as(temp);
+    const p = (await call('POST', '/participants', { full_name: 'Kept Record' })).json;
+    const programme = (await call('POST', '/programmes', { name: 'Kept programme' })).json;
+    const session = await openSession(programme.id, today, call);
+    await scan(session.id, p.card, call);
+    await call('PATCH', `/participants/${p.id}/level`, { level: 'LV0', reason: 'test' });
+    await call('POST', '/pay-periods', { paid_date: today });
+
+    await pool.query('DELETE FROM reviewers WHERE id = $1', [temp.reviewer.id]);
+    const record = (await officerCall('GET', `/participants/${p.id}`)).json;
+    assert.equal(record.attendance.length, 1);
+    assert.equal(record.attendance[0].recorded_by, null);
+    assert.equal(record.level_history.length, 2);
+  });
+
+  test('the officer sets the department code and the moving-up rule; staff cannot', async () => {
+    assert.deepEqual(
+      (({ department_code, phase_weeks, attendance_percent }) => [department_code, phase_weeks, attendance_percent])((await officerCall('GET', '/settings')).json),
+      [null, 12, 100]
+    );
+    assert.equal((await officerCall('PUT', '/settings', { department_code: '7' })).status, 422);
+    assert.equal((await officerCall('PUT', '/settings', { phase_weeks: 0 })).status, 422);
+    assert.equal((await officerCall('PUT', '/settings', { attendance_percent: 101 })).status, 422);
+    const saved = await officerCall('PUT', '/settings', { department_code: '42', phase_weeks: 8 });
+    assert.deepEqual([saved.json.department_code, saved.json.phase_weeks, saved.json.attendance_percent], ['42', 8, 100]);
+    const audit = await lastAudit(pool, 'public_health.settings.updated', 'programme');
+    assert.deepEqual(audit.after, { department_code: '42', phase_weeks: 8 });
+    assert.equal((await staffCall('PUT', '/settings', { department_code: '11' })).status, 403);
+    assert.equal((await officerCall('PUT', '/settings', { department_code: '' })).json.department_code, null, 'clearing it');
+  });
+
+  test('the health records are gone, and the audit log keeps no health values', async () => {
+    const { rows: [gone] } = await pool.query(`SELECT to_regclass('public_health_kpis') AS kpis, to_regclass('public_health_assessments') AS checks,
+      to_regclass('public_health_goals') AS goals,
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'public_health_participants' AND column_name = 'health_notes') AS notes`);
+    assert.deepEqual(gone, { kpis: null, checks: null, goals: null, notes: false });
+
+    const id = randomUUID();
+    await pool.query(
+      `INSERT INTO audit_log (action, entity_type, entity_id, before, after) VALUES
+         ('public_health.assessment.recorded', 'public_health_participant', $1, NULL, '{"values": {"weight": 80}}'),
+         ('public_health.goal.set', 'public_health_participant', $1, NULL, '{"target_value": 90}'),
+         ('public_health.participant.updated', 'public_health_participant', $1, '{"health_notes": "asthma", "phone": "1"}', '{"health_notes": null, "phone": "2"}'),
+         ('public_health.participant.updated', 'public_health_participant', $1, '{"phone": "2"}', '{"phone": "3"}')`,
+      [id]
+    );
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      assert.equal(await purgeHealthAudit(client), 3);
+      assert.equal(await purgeHealthAudit(client), 0, 'nothing left the second time');
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+    const { rows } = await pool.query('SELECT action, before, after, metadata FROM audit_log WHERE entity_id = $1 ORDER BY id', [id]);
+    assert.deepEqual(rows.map((r) => [r.action, r.before, r.after]), [
+      ['public_health.assessment.recorded', null, null],
+      ['public_health.goal.set', null, null],
+      ['public_health.participant.updated', { phone: '1' }, { phone: '2' }],
+      ['public_health.participant.updated', { phone: '2' }, { phone: '3' }],
+    ]);
+    assert.equal(rows[0].metadata.health_values_removed, true);
+    assert.equal((await lastAudit(pool, 'public_health.health_records.purged', 'programme')).metadata.entries, 3);
+    await assert.rejects(pool.query('UPDATE audit_log SET after = NULL WHERE entity_id = $1', [id]), /append-only/, 'the log is append-only again');
+  });
+
+  describe('IDs, departments and the participant portal', () => {
+    let department;
+    const employees = [];
+
+    /** An employee record with an employee-only login that has been activated. */
+    async function employee(name, { payroll = null, departmentCode = null } = {}) {
+      const login = await createAccount(pool, `${name.toLowerCase().replace(/\W+/g, '.')}@employee.test`, { role: 'user' });
+      await pool.query("UPDATE reviewers SET account_type = 'employee', onboarding_state = 'ready', department_code = NULL WHERE id = $1", [login.reviewer.id]);
+      const { rows: [row] } = await pool.query(
+        "INSERT INTO hr_employees (display_name, reviewer_id, email, department_code, division_code) VALUES ($1, $2, $3, $4, '00') RETURNING *",
+        [name, login.reviewer.id, login.reviewer.email, departmentCode]
+      );
+      if (payroll) {
+        await pool.query("INSERT INTO hr_employee_external_ids (employee_id, source, external_id, reason) VALUES ($1, 'techone_payroll', $2, 'test')", [row.id, payroll]);
+      }
+      employees.push(row);
+      return { ...row, login, call: as(login) };
+    }
+
+    before(async () => {
+      ({ rows: [department] } = await pool.query(
+        `INSERT INTO department_profiles (department_code, division_code, name) VALUES ('77', '00', 'Test Department')
+         ON CONFLICT (department_code, division_code) DO UPDATE SET name = EXCLUDED.name RETURNING *`));
+    });
+    after(async () => {
+      await pool.query('DELETE FROM public_health_participants');
+      for (const e of employees) {
+        await pool.query('DELETE FROM hr_employee_external_ids WHERE employee_id = $1', [e.id]);
+        await pool.query('DELETE FROM hr_employees WHERE id = $1', [e.id]);
+        await pool.query('DELETE FROM reviewers WHERE id = $1', [e.reviewer_id]);
+      }
+      await pool.query('DELETE FROM department_profiles WHERE id = $1', [department.id]);
+    });
+
+    test('participants are numbered FFD-0001 onwards, in the order they register', async () => {
+      const a = await addParticipant({ full_name: 'First In' });
+      const b = await addParticipant({ full_name: 'Second In' });
+      assert.match(a.participant_code, /^FFD-\d{4,}$/);
+      assert.equal(b.participant_no, a.participant_no + 1);
+      const session = await openSession((await addProgramme()).id);
+      const scanned = await scan(session.id, b.card);
+      assert.equal(scanned.json.participant.participant_code, b.participant_code);
+      assert.equal(scanned.json.session.attendance[0].participant_code, b.participant_code);
+    });
+
+    test('a department comes from Department Heads, by choice or by code on import', async () => {
+      const p = await addParticipant({ department_profile_id: department.id });
+      assert.equal(p.department_label, '77 · Test Department');
+      assert.equal((await officerCall('POST', '/participants', { full_name: 'Bad Dept', department_profile_id: randomUUID() })).status, 400);
+      const imported = await officerCall('POST', '/participants/import', { participants: [{ full_name: 'Imported Person', department_code: '77' }] });
+      assert.equal(imported.status, 201);
+      const row = (await officerCall('GET', '/participants')).json.find((x) => x.full_name === 'Imported Person');
+      assert.equal(row.department_label, '77 · Test Department');
+    });
+
+    test('the officer links a participant to their employee record; staff cannot search employees', async () => {
+      const mere = await employee('Mere Employee', { payroll: 'PAY-7701', departmentCode: '77' });
+      assert.equal((await staffCall('GET', '/employees?q=Mere')).status, 403);
+      const found = (await officerCall('GET', '/employees?q=PAY-7701')).json;
+      assert.deepEqual(found.map((e) => [e.display_name, e.payroll_id, e.portal, e.department_label]), [['Mere Employee', 'PAY-7701', 'ready', '77 · Test Department']]);
+
+      const p = await addParticipant({ full_name: 'Mere Employee', employee_id: mere.id });
+      assert.deepEqual([p.portal, p.employee_name, p.department_label], ['ready', 'Mere Employee', '77 · Test Department'], 'the department follows the employee');
+      assert.equal((await officerCall('GET', '/employees?q=Mere')).json[0].linked_participant, p.participant_code);
+      const twice = await officerCall('POST', '/participants', { full_name: 'Someone Else', employee_id: mere.id });
+      assert.equal(twice.status, 409);
+      const seen = await summaryOf(p.id, staffCall);
+      for (const key of ['employee_id', 'employee_name', 'portal']) assert.equal(key in seen, false, key);
+    });
+
+    test('a linked participant signs in with their employee account and sees only their own record', async () => {
+      const ana = await employee('Ana Employee');
+      const p = await addParticipant({ full_name: 'Ana Employee', employee_id: ana.id, bank_account: '123456789' });
+      const session = await openSession((await addProgramme()).id);
+      await scan(session.id, p.card);
+
+      const me = await ana.call('GET', '/me');
+      assert.equal(me.status, 200, JSON.stringify(me.json));
+      assert.deepEqual([me.json.full_name, me.json.participant_code, me.json.card, me.json.phase.attended], ['Ana Employee', p.participant_code, p.card, 1]);
+      assert.equal(me.json.bank_account_masked, '••••789');
+      for (const key of ['bank_account', 'bank_account_name', 'employee_id', 'external_ref', 'date_of_birth']) assert.equal(key in me.json, false, key);
+      assert.deepEqual(Object.keys(me.json.attendance[0]).sort(), ['held_on', 'points', 'programme']);
+
+      // Everything else in Fit for Duty stays closed to an employee login.
+      assert.equal((await ana.call('GET', '/participants')).status, 403);
+      assert.equal((await ana.call('GET', `/participants/${p.id}`)).status, 403);
+      assert.equal((await ana.call('GET', '/programmes')).status, 403);
+
+      // Unlinked accounts, and participants made inactive, have no record to see.
+      assert.equal((await staffCall('GET', '/me')).status, 403);
+      await officerCall('DELETE', `/participants/${p.id}`);
+      assert.equal((await ana.call('GET', '/me')).status, 403);
+    });
+
+    test('an employee account still waiting to be activated shows as such', async () => {
+      const ben = await employee('Ben Pending');
+      await pool.query("UPDATE reviewers SET onboarding_state = 'pending' WHERE id = $1", [ben.reviewer_id]);
+      const p = await addParticipant({ full_name: 'Ben Pending', employee_id: ben.id });
+      assert.equal(p.portal, 'pending');
+      const unlinked = await officerCall('PATCH', `/participants/${p.id}`, { employee_id: null });
+      assert.equal(unlinked.json.portal, null);
+    });
+  });
+});

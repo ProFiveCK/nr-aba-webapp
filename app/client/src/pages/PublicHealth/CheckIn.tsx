@@ -1,0 +1,78 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronRight, ScanLine } from 'lucide-react';
+import { apiClient } from '../../lib/api';
+import { useToast } from '../../contexts/useToast';
+import { EmptyState, LoadingState } from '../../components/Ui';
+import { formatDate, todayIsoDate } from '../../lib/date';
+import { prepareSound } from './scanner';
+import type { PublicHealthProgramme, PublicHealthSession } from '../../features/public-health/types';
+
+/**
+ * Where staff start at the door: pick today's programme and the scanner
+ * opens on its register. Two phones picking the same programme share one.
+ */
+export function CheckIn() {
+  const navigate = useNavigate();
+  const { addToast } = useToast();
+  const [programmes, setProgrammes] = useState<PublicHealthProgramme[]>([]);
+  const [today, setToday] = useState<PublicHealthSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [opening, setOpening] = useState('');
+
+  useEffect(() => {
+    const date = todayIsoDate();
+    Promise.all([
+      apiClient.get<PublicHealthProgramme[]>('/public-health/programmes'),
+      apiClient.get<PublicHealthSession[]>(`/public-health/sessions?from=${date}&to=${date}`),
+    ])
+      .then(([p, s]) => { setProgrammes((p || []).filter((x) => x.active)); setToday(s || []); })
+      .catch((err) => addToast((err as Error)?.message || 'Programmes could not be loaded.', 'error'))
+      .finally(() => setLoading(false));
+  }, [addToast]);
+
+  const start = async (programme: PublicHealthProgramme) => {
+    prepareSound();
+    setOpening(programme.id);
+    try {
+      const session = await apiClient.post<PublicHealthSession>('/public-health/sessions', { programme_id: programme.id, held_on: todayIsoDate() });
+      navigate(`/fit-for-duty/sessions/${session.id}?scan=1`);
+    } catch (err) {
+      addToast((err as Error)?.message || 'The session could not be opened.', 'error');
+      setOpening('');
+    }
+  };
+
+  return (
+    <section className="app-panel mx-auto max-w-xl p-5 sm:p-6">
+      <h2 className="wellness-section-title">Check-in</h2>
+      <p className="mt-0.5 text-sm text-gray-600">{formatDate(todayIsoDate())}</p>
+      {loading ? <LoadingState label="Loading programmes…" /> : !programmes.length ? (
+        <div className="mt-4"><EmptyState title="No programmes running." /></div>
+      ) : (
+        <ul className="mt-4 space-y-2">
+          {programmes.map((p) => {
+            const open = today.find((s) => s.programme_id === p.id);
+            return (
+              <li key={p.id}>
+                <button
+                  onClick={() => start(p)}
+                  disabled={Boolean(opening)}
+                  className="flex w-full items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-4 text-left shadow-sm transition hover:border-[#9bb5dc] hover:bg-[#f5f8fc] active:bg-[#eef3fb] disabled:opacity-60"
+                >
+                  <ScanLine size={22} className="shrink-0 text-brand" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold text-gray-900">{p.name}</span>
+                    <span className="block truncate text-xs text-gray-500">{[p.schedule, p.location].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  {open && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200">{open.attended} in</span>}
+                  {opening === p.id ? <span className="text-xs text-gray-500">Opening…</span> : <ChevronRight size={18} className="text-gray-400" aria-hidden="true" />}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}

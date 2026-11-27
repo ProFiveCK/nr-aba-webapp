@@ -1,11 +1,12 @@
 import { useAuth } from '../../contexts/useAuth';
 import { formatCurrency } from '../../lib/utils';
-import type { PublicHealthGoal, PublicHealthKpi, PublicHealthTierCode } from './types';
+import { formatDate } from '../../lib/date';
+import type { AttendanceTally, PublicHealthPhase, PublicHealthProgramme, PublicHealthTierCode } from './types';
 
 /**
  * Display helpers shared by the Fit for Duty screens and printouts. They only
- * format what the server sends: whether a goal is met, a participant ready or
- * a check-in overdue is the server's answer, never recomputed here.
+ * format what the server sends: who is ready, on track or not attending is
+ * the server's answer, never recomputed here.
  */
 
 export const LEVELS: PublicHealthTierCode[] = ['LV0', 'LV1', 'LV2', 'LV3'];
@@ -14,8 +15,8 @@ export const LEVELS: PublicHealthTierCode[] = ['LV0', 'LV1', 'LV2', 'LV3'];
 export function useFitForDutyAccess() {
   const { user } = useAuth();
   const isManager = user?.permissions?.public_health_manage === true;
-  const isAssessor = user?.permissions?.public_health_assess === true;
-  return { isManager, canRecord: isManager || isAssessor };
+  const isStaff = user?.permissions?.public_health_assess === true;
+  return { isManager, canTakeAttendance: isManager || isStaff };
 }
 
 export function levelClass(level?: string | null) {
@@ -36,50 +37,6 @@ export function formatBsbInput(value: string): string {
 
 export const money = (value: number | null | undefined) => formatCurrency(Number(value || 0));
 
-export function formatNumber(kpi: Pick<PublicHealthKpi, 'decimals'>, value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—';
-  return Number(value).toLocaleString('en-AU', { minimumFractionDigits: kpi.decimals, maximumFractionDigits: kpi.decimals });
-}
-
-export function formatValue(kpi: Pick<PublicHealthKpi, 'decimals' | 'unit'>, value: number | null | undefined): string {
-  const text = formatNumber(kpi, value);
-  return text === '—' || !kpi.unit ? text : `${text} ${kpi.unit}`;
-}
-
-/** Below or above the healthy range the specialist set for this measure, if any. */
-export function rangeFlag(kpi: PublicHealthKpi, value: number | null | undefined): 'below' | 'above' | null {
-  if (value === null || value === undefined) return null;
-  if (kpi.healthy_min !== null && value < kpi.healthy_min) return 'below';
-  if (kpi.healthy_max !== null && value > kpi.healthy_max) return 'above';
-  return null;
-}
-
-export function healthyRangeText(kpi: PublicHealthKpi): string {
-  const { healthy_min: min, healthy_max: max } = kpi;
-  if (min !== null && max !== null) return `${formatNumber(kpi, min)}–${formatValue(kpi, max)}`;
-  if (max !== null) return `up to ${formatValue(kpi, max)}`;
-  if (min !== null) return `at least ${formatValue(kpi, min)}`;
-  return '';
-}
-
-/**
- * The change from one value to another, and whether it is for the better.
- * `better` is null when the measure has no better direction or nothing moved.
- */
-export function change(kpi: PublicHealthKpi, from: number | null | undefined, to: number | null | undefined) {
-  if (from === null || from === undefined || to === null || to === undefined) return null;
-  const delta = Number(to) - Number(from);
-  const rounded = Number(delta.toFixed(kpi.decimals));
-  const better = rounded === 0 || kpi.direction === 'none' ? null : (kpi.direction === 'lower') === rounded < 0;
-  const sign = rounded > 0 ? '+' : rounded < 0 ? '−' : '±';
-  return { delta: rounded, better, text: `${sign}${formatValue(kpi, Math.abs(rounded))}` };
-}
-
-export function goalText(goal: Pick<PublicHealthGoal, 'comparator' | 'target_value'>, kpi?: PublicHealthKpi) {
-  const target = kpi ? formatValue(kpi, goal.target_value) : String(goal.target_value);
-  return `${goal.comparator === 'at_most' ? 'at most' : 'at least'} ${target}`;
-}
-
 /** Whole years between a date of birth and today. */
 export function ageFrom(dateOfBirth: string | null | undefined, today = new Date()): number | null {
   if (!dateOfBirth) return null;
@@ -90,16 +47,69 @@ export function ageFrom(dateOfBirth: string | null | undefined, today = new Date
   return age >= 0 ? age : null;
 }
 
-export const kpiByCode = (kpis: PublicHealthKpi[]) => new Map(kpis.map((kpi) => [kpi.code, kpi]));
+/** "3 of 4", or a dash when no sessions were held. */
+export function attendedText(t: Pick<AttendanceTally, 'held' | 'attended'>): string {
+  return t.held ? `${t.attended} of ${t.held}` : '—';
+}
 
-/** Measures a check-in form asks for: active and typed in (BMI is worked out). */
-export const enteredKpis = (kpis: PublicHealthKpi[]) => kpis.filter((kpi) => kpi.active && !kpi.calculation);
+/** Share of the points on offer earned, 0 to 1; null with nothing on offer. */
+export function share(t: Pick<AttendanceTally, 'available' | 'earned'>): number | null {
+  return t.available ? t.earned / t.available : null;
+}
 
-export const CHECK_IN_STATUS_TEXT: Record<'none' | 'overdue' | 'ok', string> = {
-  none: 'No check-in yet',
-  overdue: 'Check-in overdue',
-  ok: 'Up to date',
+/** Average attendance per session, to one decimal place. */
+export const averageText = (p: Pick<PublicHealthProgramme, 'sessions_held' | 'attendances'>) => (p.sessions_held ? (p.attendances / p.sessions_held).toFixed(1) : '—');
+
+export const percentText = (value: number | null) => (value === null ? '—' : `${Math.round(value * 100)}%`);
+
+/** "Phase 2 · 30 Nov – 21 Feb 2027" */
+export function phaseText(phase: Pick<PublicHealthPhase, 'number' | 'start' | 'end'>): string {
+  return `Phase ${phase.number} · ${formatDate(phase.start)} – ${formatDate(phase.end)}`;
+}
+
+/**
+ * Whether typed or scanned text is a card code rather than a name. The server
+ * decides what the code means; this only routes the text.
+ */
+export function looksLikeCard(text: string): boolean {
+  const t = text.trim();
+  if (/^ffd[\s-]*[a-z0-9]{4}[\s-]*[a-z0-9]{4}$/i.test(t)) return true;
+  return /^[a-z0-9]{4}[\s-]?[a-z0-9]{4}$/i.test(t) && /\d/.test(t);
+}
+
+/** The number in a participant ID however it was typed (FFD-0012, ffd12, 0012), or null. */
+export function idNumber(text: string): number | null {
+  const match = /^(?:ffd)?[\s-]*(\d{1,9})$/i.exec(text.trim());
+  return match ? Number(match[1]) || null : null;
+}
+
+/** Whether a participant matches what was typed: ID, name, village, department or reference. */
+export function matchesSearch(
+  p: { participant_no: number; full_name: string; village?: string | null; department_label?: string | null; external_ref?: string | null; workplace?: string | null; phone?: string | null },
+  text: string,
+): boolean {
+  const term = text.trim().toLowerCase();
+  if (!term) return true;
+  const number = idNumber(term);
+  if (number !== null && /^(ffd|0)/i.test(term)) return p.participant_no === number;
+  return number === p.participant_no
+    || [p.full_name, p.village, p.department_label, p.external_ref, p.workplace, p.phone].some((v) => v && v.toLowerCase().includes(term));
+}
+
+/** A Department Heads entry as listed: "21 · Finance", or "21-03 · Treasury" for a division. */
+export function departmentText(d: { department_code: string; division_code?: string | null; name?: string | null }): string {
+  const unit = d.division_code && d.division_code !== '00' ? `${d.department_code}-${d.division_code}` : d.department_code;
+  return d.name ? `${unit} · ${d.name}` : unit;
+}
+
+export const PORTAL_TEXT: Record<'ready' | 'pending' | 'none', string> = {
+  ready: 'Can sign in',
+  pending: 'Account not activated',
+  none: 'No employee account',
 };
+
+/** Where participants sign in to see their own record. */
+export const portalLink = () => `${window.location.origin}/my-fit-for-duty`;
 
 export const LEVEL_CHANGE_TEXT: Record<string, string> = {
   initial: 'Enrolled',
@@ -108,3 +118,5 @@ export const LEVEL_CHANGE_TEXT: Record<string, string> = {
   demotion: 'Moved down',
   manual: 'Level confirmed',
 };
+
+export const METHOD_TEXT: Record<'scan' | 'name', string> = { scan: 'Card', name: 'By name' };

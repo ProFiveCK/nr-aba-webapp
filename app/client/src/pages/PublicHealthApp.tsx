@@ -4,12 +4,16 @@ import { useAppSections } from '../components/appChrome';
 import { Participants } from './PublicHealth/Participants';
 import { ParticipantProfile } from './PublicHealth/ParticipantProfile';
 import { Progress } from './PublicHealth/Progress';
+import { Programmes } from './PublicHealth/Programmes';
+import { ProgrammeDetail } from './PublicHealth/ProgrammeDetail';
+import { CheckIn } from './PublicHealth/CheckIn';
+import { SessionRegister } from './PublicHealth/SessionRegister';
 import { PayPeriods } from './PublicHealth/PayPeriods';
 import { SettingsPanel } from './PublicHealth/Settings';
 import { Review } from './PublicHealth/Review';
 import './PublicHealth/wellness.css';
 
-type Tab = 'participants' | 'progress' | 'periods' | 'settings' | 'review';
+type Tab = 'participants' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review';
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
@@ -17,21 +21,23 @@ type Tab = 'participants' | 'progress' | 'periods' | 'settings' | 'review';
  * `public_health_access` and the tables are still `public_health_*`, because
  * renaming those would be a migration with nothing to show for it.
  *
- * The officer (manage) runs everything. The health specialist (assess) sees
- * participants and progress and records check-ins and goals, but not bank
- * details, levels, pay runs or settings.
+ * The officer (manage) runs everything. Attendance staff (assess) see
+ * participants, programmes and progress, scan cards and keep session
+ * registers, but not bank details, level changes, pay runs or settings.
  */
 export function PublicHealthApp() {
   const { user } = useAuth();
   // The server checks these capabilities, not the role.
   const isManager = user?.permissions?.public_health_manage === true;
-  const isAssessor = user?.permissions?.public_health_assess === true;
+  const isStaff = user?.permissions?.public_health_assess === true;
   const isReviewer = user?.permissions?.public_health_review === true;
-  const health = isManager || isAssessor;
+  const attendance = isManager || isStaff;
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
-    { id: 'participants', label: 'Participants', show: health },
-    { id: 'progress', label: 'Progress', show: health },
+    { id: 'participants', label: 'Participants', show: attendance },
+    { id: 'programmes', label: 'Programmes', show: attendance },
+    { id: 'check-in', label: 'Check-in', show: attendance },
+    { id: 'progress', label: 'Progress', show: attendance },
     { id: 'periods', label: 'Pay runs', show: isManager },
     { id: 'settings', label: 'Settings', show: isManager },
     { id: 'review', label: 'Review', show: isReviewer },
@@ -57,6 +63,10 @@ export function PublicHealthApp() {
         <Route index element={<Navigate to={`/fit-for-duty/${fallback}`} replace />} />
         {has('participants') && <Route path="participants" element={<Participants />} />}
         {has('participants') && <Route path="participants/:id" element={<ParticipantProfile />} />}
+        {has('programmes') && <Route path="programmes" element={<Programmes />} />}
+        {has('programmes') && <Route path="programmes/:id" element={<ProgrammeDetail />} />}
+        {has('check-in') && <Route path="check-in" element={<CheckIn />} />}
+        {has('check-in') && <Route path="sessions/:id" element={<SessionRegister />} />}
         {has('progress') && <Route path="progress" element={<Progress />} />}
         {has('periods') && <Route path="periods" element={<PayPeriods />} />}
         {has('settings') && <Route path="settings" element={<SettingsPanel />} />}

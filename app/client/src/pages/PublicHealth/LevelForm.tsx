@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { Button, Modal, ModalActions } from '../../components/Ui';
-import { formatDate } from '../../lib/date';
-import { LEVELS, money } from '../../features/public-health/format';
+import { LEVELS, attendedText, money, phaseText } from '../../features/public-health/format';
 import { Field, INPUT, LevelBadge } from './fields';
 import type {
   PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTier, PublicHealthTierCode,
@@ -11,8 +10,8 @@ import type {
 
 /**
  * Changes a participant's level, which changes their allowance. When they are
- * ready to move up, the level and the reason come filled in; the officer
- * still confirms, because this changes pay.
+ * ready to move up, the level and the reason (the phase they completed) come
+ * filled in; the officer still confirms, because this changes pay.
  */
 export function LevelForm({ participant, onSaved, onClose }: {
   participant: PublicHealthParticipant;
@@ -21,11 +20,10 @@ export function LevelForm({ participant, onSaved, onClose }: {
 }) {
   const { addToast } = useToast();
   const ready = participant.ready_level;
-  const metGoals = participant.goals.filter((g) => g.met && ready && LEVELS.indexOf(g.target_level) <= LEVELS.indexOf(ready));
-  const lastMet = metGoals.map((g) => g.latest_on).filter(Boolean).sort().at(-1);
+  const metPhase = participant.completed_phases.find((p) => p.met);
   const [level, setLevel] = useState<PublicHealthTierCode>(ready ?? participant.current_level);
-  const [reason, setReason] = useState(ready
-    ? `Met all ${ready} goals${lastMet ? ` (check-in ${formatDate(lastMet)})` : ''}`
+  const [reason, setReason] = useState(ready && metPhase
+    ? `Attended ${attendedText(metPhase)} sessions in ${phaseText(metPhase)}`
     : '');
   const [tiers, setTiers] = useState<PublicHealthTier[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -91,7 +89,7 @@ export function LevelForm({ participant, onSaved, onClose }: {
         </fieldset>
 
         <Field label="Reason" error={error || undefined}>
-          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} className={INPUT} placeholder="e.g. Met milestone goals" />
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} className={INPUT} placeholder="e.g. Attended every session in phase 1" />
         </Field>
 
         <ModalActions>

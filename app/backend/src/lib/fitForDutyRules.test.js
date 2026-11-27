@@ -1,111 +1,139 @@
 import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
-  bankDetailsComplete, calculateBmi, defaultComparator, goalProgress, meetsTarget, nextLevel, readyLevel,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, levelProgress, newCardCode, nextLevel, paidByDefault,
+  payWindow, phaseMet, readCardCode, tally,
 } from './fitForDutyRules.js';
 
-const goal = (overrides = {}) => ({
-  comparator: 'at_most', target_value: '90', baseline_value: '100', set_on: '2026-11-01', status: 'open', target_level: 'LV2', ...overrides,
-});
+// Two programmes a week, each session worth a point, from Monday 2 November 2026.
+const weeklySessions = (weeks, start = '2026-11-02') => Array.from({ length: weeks }, (_, w) => [
+  { id: `mon${w}`, held_on: addDays(start, w * 7), points: 1 },
+  { id: `thu${w}`, held_on: addDays(start, w * 7 + 3), points: 1 },
+]).flat();
 
-describe('goal progress', () => {
-  test('a value at the target meets an at-most goal, one above it does not', () => {
-    assert.equal(meetsTarget('at_most', 90, 90), true);
-    assert.equal(meetsTarget('at_most', 90.1, 90), false);
-    assert.equal(meetsTarget('at_least', 400, 400), true);
-    assert.equal(meetsTarget('at_least', 399, 400), false);
-  });
-
-  test('progress runs from the baseline to the target', () => {
-    const halfway = goalProgress(goal(), { value: '95', assessed_on: '2026-11-15' });
-    assert.deepEqual(halfway, { latest_value: 95, latest_on: '2026-11-15', met: false, progress: 0.5 });
-    const there = goalProgress(goal(), { value: '89.5', assessed_on: '2026-11-20' });
-    assert.equal(there.met, true);
-    assert.equal(there.progress, 1);
-  });
-
-  test('going the wrong way shows no progress rather than a negative bar', () => {
-    assert.equal(goalProgress(goal(), { value: '104', assessed_on: '2026-11-15' }).progress, 0);
-  });
-
-  test('a measurement from before the goal was set is the baseline, not progress', () => {
-    const result = goalProgress(goal(), { value: '85', assessed_on: '2026-10-30' });
-    assert.equal(result.met, false);
-    assert.equal(result.latest_value, null);
-    assert.equal(result.progress, 0);
-  });
-
-  test('a measurement on the day the goal was set counts', () => {
-    assert.equal(goalProgress(goal(), { value: '90', assessed_on: '2026-11-01' }).met, true);
-  });
-
-  test('at-least goals move upward', () => {
-    const walk = goal({ comparator: 'at_least', baseline_value: '300', target_value: '400' });
-    assert.equal(goalProgress(walk, { value: '350', assessed_on: '2026-11-15' }).progress, 0.5);
-  });
-
-  test('with no baseline, progress is unknown until the goal is met', () => {
-    const noBaseline = goal({ baseline_value: null });
-    assert.equal(goalProgress(noBaseline, { value: '95', assessed_on: '2026-11-15' }).progress, null);
-    assert.equal(goalProgress(noBaseline, null).met, false);
+describe('dates', () => {
+  test('adding days crosses months and years', () => {
+    assert.equal(addDays('2026-11-30', 1), '2026-12-01');
+    assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+    assert.equal(addDays('2026-03-01', -1), '2026-02-28');
   });
 });
 
-describe('ready to move up', () => {
-  const met = (level) => ({ status: 'open', target_level: level, met: true });
-  const unmet = (level) => ({ status: 'open', target_level: level, met: false });
-
-  test('every open goal toward the next level must be met', () => {
-    assert.equal(readyLevel('LV1', [met('LV2'), met('LV2')]), 'LV2');
-    assert.equal(readyLevel('LV1', [met('LV2'), unmet('LV2')]), null);
+describe('cards', () => {
+  test('a new code reads back from its printed label', () => {
+    const code = newCardCode();
+    assert.match(code, /^[2-9A-HJKMNP-Z]{8}$/);
+    assert.equal(cardLabel(code), `FFD-${code.slice(0, 4)}-${code.slice(4)}`);
+    assert.equal(readCardCode(cardLabel(code)), code);
   });
 
-  test('no goals means nothing to move up to', () => {
-    assert.equal(readyLevel('LV1', []), null);
+  test('a code is read however it was scanned or typed', () => {
+    assert.equal(readCardCode('FFD-K7QM-2XPA'), 'K7QM2XPA');
+    assert.equal(readCardCode('ffd k7qm 2xpa'), 'K7QM2XPA');
+    assert.equal(readCardCode('K7QM2XPA'), 'K7QM2XPA');
   });
 
-  test('a higher level needs the goals for the levels in between too', () => {
-    assert.equal(readyLevel('LV1', [met('LV2'), met('LV3')]), 'LV3');
-    assert.equal(readyLevel('LV1', [unmet('LV2'), met('LV3')]), null);
-    assert.equal(readyLevel('LV1', [met('LV2'), unmet('LV3')]), 'LV2');
-  });
-
-  test('goals can skip a level', () => {
-    assert.equal(readyLevel('LV1', [met('LV3')]), 'LV3');
-  });
-
-  test('goals toward a level already held are ignored', () => {
-    assert.equal(readyLevel('LV2', [unmet('LV2'), met('LV3')]), 'LV3');
-    assert.equal(readyLevel('LV3', [met('LV3')]), null);
-  });
-
-  test('closed goals do not count', () => {
-    assert.equal(readyLevel('LV1', [{ status: 'withdrawn', target_level: 'LV2', met: true }]), null);
-  });
-
-  test('LV0 can earn its way back to LV1', () => {
-    assert.equal(readyLevel('LV0', [met('LV1')]), 'LV1');
+  test('anything else is not a card', () => {
+    assert.equal(readCardCode('https://example.com'), null);
+    assert.equal(readCardCode('FFD-K7QM-2XP'), null);
+    assert.equal(readCardCode('FFD-K7QM-2XP0'), null, '0 is never used on a card');
+    assert.equal(readCardCode(''), null);
+    assert.equal(readCardCode(null), null);
   });
 });
 
-describe('helpers', () => {
-  test('BMI from kilograms and centimetres, to one decimal place', () => {
-    assert.equal(calculateBmi(80, 180), 24.7);
-    assert.equal(calculateBmi('95.5', '172'), 32.3);
-    assert.equal(calculateBmi(80, null), null);
-    assert.equal(calculateBmi(0, 180), null);
+describe('attendance', () => {
+  const sessions = [
+    { id: 'a', held_on: '2026-11-02', points: 1 },
+    { id: 'b', held_on: '2026-11-05', points: 2 },
+    { id: 'c', held_on: '2026-11-09', points: 1 },
+  ];
+
+  test('a tally counts sessions and points between two dates, inclusive', () => {
+    assert.deepEqual(tally(sessions, new Set(['a', 'b']), '2026-11-02', '2026-11-05'), { held: 2, attended: 2, available: 3, earned: 3 });
+    assert.deepEqual(tally(sessions, new Set(['a']), '2026-11-01', '2026-11-30'), { held: 3, attended: 1, available: 4, earned: 1 });
   });
 
-  test('comparators follow the direction a measure improves', () => {
-    assert.equal(defaultComparator('lower'), 'at_most');
-    assert.equal(defaultComparator('higher'), 'at_least');
-    assert.equal(defaultComparator('none'), null);
+  test('attending nothing needs sessions to have been held', () => {
+    assert.equal(attendedNothing({ held: 2, attended: 0 }), true);
+    assert.equal(attendedNothing({ held: 0, attended: 0 }), false);
+    assert.equal(attendedNothing({ held: 2, attended: 1 }), false);
   });
 
-  test('levels step up one at a time and stop at the top', () => {
-    assert.equal(nextLevel('LV0'), 'LV1');
+  test('a phase is met by the share of points earned, never with nothing on offer', () => {
+    assert.equal(phaseMet({ available: 4, earned: 4 }, 100), true);
+    assert.equal(phaseMet({ available: 4, earned: 3 }, 100), false);
+    assert.equal(phaseMet({ available: 4, earned: 3 }, 75), true);
+    assert.equal(phaseMet({ available: 0, earned: 0 }, 100), false);
+  });
+});
+
+describe('moving up', () => {
+  const progress = (attended, today, overrides = {}) => levelProgress({
+    level: 'LV1', since: '2026-11-02', today, phaseWeeks: 4, percent: 100,
+    sessions: weeklySessions(12), attended: new Set(attended), ...overrides,
+  });
+  const all = (weeks) => weeklySessions(weeks).map((s) => s.id);
+
+  test('the first phase runs from the day the level was reached', () => {
+    const { phase, completed_phases: done, ready_level: ready } = progress([], '2026-11-10');
+    assert.deepEqual([phase.number, phase.start, phase.end], [1, '2026-11-02', '2026-11-29']);
+    assert.deepEqual([phase.held, phase.attended], [3, 0], 'only sessions held so far count');
+    assert.equal(phase.on_track, false);
+    assert.deepEqual([done.length, ready], [0, null]);
+  });
+
+  test('attending every session of a completed phase makes them ready for the next level', () => {
+    const result = progress(all(4), '2026-12-01');
+    assert.equal(result.phase.number, 2);
+    assert.equal(result.completed_phases[0].met, true);
+    assert.deepEqual([result.completed_phases[0].held, result.completed_phases[0].attended], [8, 8]);
+    assert.equal(result.ready_level, 'LV2');
+  });
+
+  test('missing one session in a phase leaves them where they are at 100%', () => {
+    const missedOne = all(4).filter((id) => id !== 'thu2');
+    assert.equal(progress(missedOne, '2026-12-01').ready_level, null);
+    assert.equal(progress(missedOne, '2026-12-01', { percent: 85 }).ready_level, 'LV2', '7 of 8 is 87.5%');
+  });
+
+  test('a phase still running never makes anyone ready, however well it goes', () => {
+    const { phase, ready_level: ready } = progress(all(4), '2026-11-24');
+    assert.deepEqual([phase.number, phase.attended, phase.held, phase.on_track], [1, 7, 7, true]);
+    assert.equal(ready, null);
+  });
+
+  test('a met phase stays to their credit while the move waits for an officer', () => {
+    const firstOnly = all(4);
+    const result = progress(firstOnly, '2027-01-04');
+    assert.equal(result.completed_phases.length, 2);
+    assert.deepEqual(result.completed_phases.map((p) => p.met), [true, false]);
+    assert.equal(result.ready_level, 'LV2');
+  });
+
+  test('a phase with no sessions held is not met', () => {
+    const quiet = progress([], '2026-12-01', { sessions: [] });
+    assert.equal(quiet.completed_phases[0].met, false);
+    assert.equal(quiet.phase.on_track, true, 'nothing held yet, nothing missed');
+  });
+
+  test('the top level has nowhere to move, and LV0 earns its way back to LV1', () => {
+    assert.equal(progress(all(4), '2026-12-01', { level: 'LV3' }).ready_level, null);
+    assert.equal(progress(all(4), '2026-12-01', { level: 'LV0' }).ready_level, 'LV1');
     assert.equal(nextLevel('LV2'), 'LV3');
-    assert.equal(nextLevel('LV3'), null);
+  });
+});
+
+describe('pay', () => {
+  test('the pay window is the 14 days before the pay date', () => {
+    assert.deepEqual(payWindow('2026-12-04'), { from: '2026-11-20', to: '2026-12-03' });
+  });
+
+  test('a pay run leaves out LV0 and anyone who came to none of the sessions held', () => {
+    assert.equal(paidByDefault('LV1', { held: 4, attended: 1 }), true);
+    assert.equal(paidByDefault('LV1', { held: 4, attended: 0 }), false);
+    assert.equal(paidByDefault('LV1', { held: 0, attended: 0 }), true, 'no sessions held, nobody is left out');
+    assert.equal(paidByDefault('LV0', { held: 4, attended: 4 }), false);
   });
 
   test('bank details are complete only when an ABA line could be built from them', () => {

@@ -8,6 +8,7 @@ import {
   Wrench,
   Globe,
   Activity,
+  HeartPulse,
   CalendarDays,
   LayoutDashboard,
   Settings,
@@ -21,6 +22,7 @@ export type AppId =
   | 'tools'
   | 'forex-tt'
   | 'public-health'
+  | 'my-fit-for-duty'
   | 'hr'
   | 'policies'
   | 'admin';
@@ -105,7 +107,18 @@ export const APPS: AppDef[] = [
     shortLabel: 'Fit for Duty',
     icon: Activity,
     capability: 'public_health_access',
-    description: 'Manage Fit for Duty allowance participants and payment runs.',
+    description: 'Fit for Duty participants, programme attendance and allowance pay runs.',
+    color: 'bg-teal-600',
+  },
+  {
+    id: 'my-fit-for-duty',
+    path: 'my-fit-for-duty',
+    label: 'My Fit for Duty',
+    shortLabel: 'My Fit for Duty',
+    icon: HeartPulse,
+    // Worked out by the server for a participant linked to this account.
+    capability: 'public_health_self',
+    description: 'Your Fit for Duty card, attendance and level.',
     color: 'bg-teal-600',
   },
   {

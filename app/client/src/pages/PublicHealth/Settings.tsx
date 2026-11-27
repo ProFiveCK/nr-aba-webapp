@@ -1,24 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Printer } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
-import { Button, LoadingState, Modal, ModalActions } from '../../components/Ui';
+import { LoadingState } from '../../components/Ui';
 import { HEADER_PRESETS } from '../../lib/constants';
-import { LEVELS, healthyRangeText } from '../../features/public-health/format';
-import { Field, INPUT, LevelBadge } from './fields';
-import { printKpiCatalogue } from './printing';
-import type { PublicHealthKpi, PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
+import { LEVELS, portalLink } from '../../features/public-health/format';
+import { INPUT, LevelBadge } from './fields';
+import type { PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
 
 const SOURCE = HEADER_PRESETS['CBA-RON'];
-const BETTER: Record<PublicHealthKpi['direction'], string> = { lower: 'Lower is better', higher: 'Higher is better', none: 'Record only' };
 
 export function SettingsPanel() {
   const { addToast } = useToast();
   const [tiers, setTiers] = useState<PublicHealthTier[]>([]);
-  const [kpis, setKpis] = useState<PublicHealthKpi[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [editing, setEditing] = useState<PublicHealthKpi | 'new' | null>(null);
+  const [rule, setRule] = useState({ phase_weeks: '12', attendance_percent: '100' });
+  const [savedRule, setSavedRule] = useState(rule);
+  const [savingRule, setSavingRule] = useState(false);
   const [deptCode, setDeptCode] = useState('');
   const [savedDept, setSavedDept] = useState('');
   const [savingDept, setSavingDept] = useState(false);
@@ -26,15 +24,16 @@ export function SettingsPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [tierRows, kpiRows, settings] = await Promise.all([
+      const [tierRows, settings] = await Promise.all([
         apiClient.get<PublicHealthTier[]>('/public-health/tiers'),
-        apiClient.get<PublicHealthKpi[]>('/public-health/kpis'),
         apiClient.get<PublicHealthSettings>('/public-health/settings'),
       ]);
       setTiers(tierRows || []);
-      setKpis(kpiRows || []);
       setDeptCode(settings?.department_code ?? '');
       setSavedDept(settings?.department_code ?? '');
+      const current = { phase_weeks: String(settings.phase_weeks), attendance_percent: String(settings.attendance_percent) };
+      setRule(current);
+      setSavedRule(current);
     } catch (err) {
       addToast((err as Error)?.message || 'Failed to load settings.', 'error');
     } finally {
@@ -74,14 +73,26 @@ export function SettingsPanel() {
     }
   };
 
+  const saveRule = async () => {
+    setSavingRule(true);
+    try {
+      const saved = await apiClient.put<PublicHealthSettings>('/public-health/settings', {
+        phase_weeks: Number(rule.phase_weeks), attendance_percent: Number(rule.attendance_percent),
+      });
+      const current = { phase_weeks: String(saved.phase_weeks), attendance_percent: String(saved.attendance_percent) };
+      setRule(current);
+      setSavedRule(current);
+      addToast('Saved.', 'success');
+    } catch (err) {
+      addToast((err as Error)?.message || 'The rule could not be saved.', 'error');
+    } finally {
+      setSavingRule(false);
+    }
+  };
+  const ruleChanged = rule.phase_weeks !== savedRule.phase_weeks || rule.attendance_percent !== savedRule.attendance_percent;
+
   const setTier = (code: PublicHealthTierCode, value: string) => {
     setTiers((prev) => prev.map((t) => (t.code === code ? { ...t, monthly_amount: Number(value) || 0 } : t)));
-  };
-
-  const saved = (kpi: PublicHealthKpi) => {
-    setKpis((prev) => (prev.some((k) => k.id === kpi.id) ? prev.map((k) => (k.id === kpi.id ? kpi : k)) : [...prev, kpi])
-      .sort((a, b) => a.sort_order - b.sort_order || a.label.localeCompare(b.label)));
-    setEditing(null);
   };
 
   if (loading) return <div className="app-panel p-6"><LoadingState label="Loading settings…" /></div>;
@@ -129,50 +140,34 @@ export function SettingsPanel() {
       </section>
 
       <section className="app-panel p-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900">Health measures</h2>
-          </div>
-          <div className="flex shrink-0 flex-wrap gap-2 self-start">
-            <button onClick={() => printKpiCatalogue(kpis)} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print for specialist</button>
-            <button onClick={() => setEditing('new')} className="toolbar-button wellness-primary">Add measure</button>
-          </div>
+        <h2 className="text-lg font-semibold text-gray-900">Moving up a level</h2>
+        <div className="mt-4 flex flex-wrap items-end gap-4">
+          <label className="block text-xs font-medium text-gray-600">
+            Phase length
+            <div className="mt-1 flex items-center gap-2">
+              <input type="number" min={1} max={104} value={rule.phase_weeks} onChange={(e) => setRule((r) => ({ ...r, phase_weeks: e.target.value }))} className={`${INPUT} w-24 tabular-nums`} />
+              <span className="text-sm text-gray-600">weeks</span>
+            </div>
+          </label>
+          <label className="block text-xs font-medium text-gray-600">
+            Sessions to attend
+            <div className="mt-1 flex items-center gap-2">
+              <input type="number" min={1} max={100} value={rule.attendance_percent} onChange={(e) => setRule((r) => ({ ...r, attendance_percent: e.target.value }))} className={`${INPUT} w-24 tabular-nums`} />
+              <span className="text-sm text-gray-600">%</span>
+            </div>
+          </label>
+          <button onClick={saveRule} disabled={savingRule || !ruleChanged} className="toolbar-button wellness-primary">{savingRule ? 'Saving…' : 'Save'}</button>
         </div>
-        <div className="data-table-wrap mt-4">
-          <div className="data-table-scroll relative">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th className="px-3 py-2">Measure</th>
-                  <th className="px-3 py-2">Unit</th>
-                  <th className="px-3 py-2">Better</th>
-                  <th className="px-3 py-2">Healthy range</th>
-                  <th className="px-3 py-2">Accepted entries</th>
-                  <th className="px-3 py-2">In use</th>
-                  <th className="px-3 py-2"><span className="sr-only">Edit</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {kpis.map((kpi) => (
-                  <tr key={kpi.id} className={kpi.active ? '' : 'text-gray-400'}>
-                    <td className="px-3 py-2">
-                      <span className={`font-medium ${kpi.active ? 'text-gray-900' : ''}`}>{kpi.label}</span>
-                      {kpi.calculation && <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] font-semibold text-gray-600">Calculated</span>}
-                      {kpi.description && <div className="max-w-sm whitespace-normal text-xs text-gray-500">{kpi.description}</div>}
-                    </td>
-                    <td className="px-3 py-2">{kpi.unit || '—'}</td>
-                    <td className="px-3 py-2 text-sm">{BETTER[kpi.direction]}</td>
-                    <td className="px-3 py-2 tabular-nums">{healthyRangeText(kpi) || '—'}</td>
-                    <td className="px-3 py-2 tabular-nums">{kpi.min_value !== null || kpi.max_value !== null ? `${kpi.min_value ?? '…'} to ${kpi.max_value ?? '…'}` : '—'}</td>
-                    <td className="px-3 py-2">
-                      <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${kpi.active ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>{kpi.active ? 'In use' : 'Retired'}</span>
-                    </td>
-                    <td className="px-3 py-2 text-right"><button onClick={() => setEditing(kpi)} className="wellness-row-action">Edit</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <p className="mt-3 text-sm text-gray-600">
+          Ready for the next level after a {rule.phase_weeks || '…'}-week phase with {rule.attendance_percent === '100' ? 'every session attended' : `${rule.attendance_percent || '…'}% of session points earned`}.
+        </p>
+      </section>
+
+      <section className="app-panel p-6">
+        <h2 className="text-lg font-semibold text-gray-900">Participant portal</h2>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <code className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-900">{portalLink()}</code>
+          <button onClick={() => navigator.clipboard?.writeText(portalLink()).then(() => addToast('Portal link copied.', 'success'))} className="toolbar-button">Copy</button>
         </div>
       </section>
 
@@ -211,121 +206,6 @@ export function SettingsPanel() {
         </dl>
       </section>
 
-      {editing && <KpiForm kpi={editing === 'new' ? null : editing} onSaved={saved} onClose={() => setEditing(null)} />}
     </div>
-  );
-}
-
-function KpiForm({ kpi, onSaved, onClose }: { kpi: PublicHealthKpi | null; onSaved: (kpi: PublicHealthKpi) => void; onClose: () => void }) {
-  const { addToast } = useToast();
-  const num = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
-  const [form, setForm] = useState({
-    label: kpi?.label ?? '',
-    code: kpi?.code ?? '',
-    unit: kpi?.unit ?? '',
-    decimals: String(kpi?.decimals ?? 1),
-    direction: kpi?.direction ?? 'lower',
-    healthy_min: num(kpi?.healthy_min),
-    healthy_max: num(kpi?.healthy_max),
-    min_value: num(kpi?.min_value),
-    max_value: num(kpi?.max_value),
-    description: kpi?.description ?? '',
-    active: kpi?.active ?? true,
-    sort_order: String(kpi?.sort_order ?? 200),
-  });
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((prev) => ({ ...prev, [key]: value }));
-  const suggestCode = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, 'm_$1').slice(0, 40);
-  const toNumber = (v: string) => (v.trim() === '' ? null : Number(v));
-
-  const save = async () => {
-    if (!form.label.trim()) { setError('Give the measure a name.'); return; }
-    setSaving(true);
-    setError('');
-    const payload = {
-      label: form.label.trim(),
-      unit: form.unit.trim() || null,
-      decimals: Number(form.decimals),
-      direction: form.direction,
-      healthy_min: toNumber(form.healthy_min),
-      healthy_max: toNumber(form.healthy_max),
-      min_value: toNumber(form.min_value),
-      max_value: toNumber(form.max_value),
-      description: form.description.trim() || null,
-      active: form.active,
-      sort_order: Number(form.sort_order) || 0,
-    };
-    try {
-      const result = kpi
-        ? await apiClient.put<PublicHealthKpi>(`/public-health/kpis/${kpi.id}`, payload)
-        : await apiClient.post<PublicHealthKpi>('/public-health/kpis', { ...payload, code: form.code || suggestCode(form.label) });
-      addToast(kpi ? 'Measure saved.' : 'Measure added. It now appears on new check-ins.', 'success');
-      onSaved(result);
-    } catch (err) {
-      setError((err as Error)?.message || 'The measure could not be saved.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal title={kpi ? `Edit ${kpi.label}` : 'Add a health measure'} onClose={onClose} closeDisabled={saving} closeLabel="Close measure form" size="lg">
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Name" className="sm:col-span-2">
-            <input value={form.label} onChange={(e) => set('label', e.target.value)} className={INPUT} autoFocus placeholder="e.g. Waist circumference" />
-          </Field>
-          <Field label="Unit">
-            <input value={form.unit} onChange={(e) => set('unit', e.target.value)} className={INPUT} placeholder="e.g. cm" />
-          </Field>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Better when">
-            <select value={form.direction} onChange={(e) => set('direction', e.target.value as PublicHealthKpi['direction'])} className={INPUT}>
-              <option value="lower">Lower</option>
-              <option value="higher">Higher</option>
-              <option value="none">Record only</option>
-            </select>
-          </Field>
-          <Field label="Decimal places">
-            <select value={form.decimals} onChange={(e) => set('decimals', e.target.value)} className={INPUT}>
-              {[0, 1, 2, 3].map((d) => <option key={d} value={d}>{d}</option>)}
-            </select>
-          </Field>
-          <Field label="Order">
-            <input type="number" value={form.sort_order} onChange={(e) => set('sort_order', e.target.value)} className={INPUT} />
-          </Field>
-        </div>
-        <fieldset className="rounded-xl border border-gray-200 p-3">
-          <legend className="px-1 text-sm font-medium text-gray-700">Healthy range</legend>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="From"><input type="number" step="any" value={form.healthy_min} onChange={(e) => set('healthy_min', e.target.value)} className={INPUT} /></Field>
-            <Field label="To"><input type="number" step="any" value={form.healthy_max} onChange={(e) => set('healthy_max', e.target.value)} className={INPUT} /></Field>
-          </div>
-        </fieldset>
-        {!kpi?.calculation && (
-          <fieldset className="rounded-xl border border-gray-200 p-3">
-            <legend className="px-1 text-sm font-medium text-gray-700">Accepted entries</legend>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Lowest"><input type="number" step="any" value={form.min_value} onChange={(e) => set('min_value', e.target.value)} className={INPUT} /></Field>
-              <Field label="Highest"><input type="number" step="any" value={form.max_value} onChange={(e) => set('max_value', e.target.value)} className={INPUT} /></Field>
-            </div>
-          </fieldset>
-        )}
-        <Field label="How to measure">
-          <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={2} className={INPUT} />
-        </Field>
-        <label className="flex items-center gap-2 text-sm text-gray-700">
-          <input type="checkbox" checked={form.active} onChange={(e) => set('active', e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
-          In use
-        </label>
-        {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
-        <ModalActions>
-          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button type="submit" loading={saving}>{kpi ? 'Save measure' : 'Add measure'}</Button>
-        </ModalActions>
-      </form>
-    </Modal>
   );
 }

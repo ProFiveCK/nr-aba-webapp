@@ -105,7 +105,7 @@ export const APPS: AppDef[] = [
     shortLabel: 'Fit for Duty',
     icon: Activity,
     capability: 'public_health_access',
-    description: 'Manage Fit for Duty allowance participants and payment runs.',
+    description: 'Fit for Duty participants, programme attendance and allowance pay runs.',
     color: 'bg-teal-600',
   },
   {

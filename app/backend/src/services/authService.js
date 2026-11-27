@@ -20,7 +20,7 @@ import {
 } from '../config.js';
 import { ServiceError } from '../lib/serviceError.js';
 import { activeScopeSql, approverHolderSql } from './hrAccess.js';
-import { employeeApiLimiter } from '../middleware/employeeApiLimit.js';
+import { employeeApiLimiter, usesAccountBudget } from '../middleware/employeeApiLimit.js';
 
 export function setAuthCookie(res, token, expiresAt) {
   res.cookie(COOKIE_NAME, token, {
@@ -398,7 +398,7 @@ export function requirePermission(...permissions) {
       const granted = req.user?.permissions ?? {};
       if (required.some((permission) => granted[permission] === true)) {
         const path = (req.originalUrl || '').split('?')[0];
-        if (path === '/api/hr' || path.startsWith('/api/hr/')) return employeeApiLimiter(req, res, next);
+        if (usesAccountBudget(path)) return employeeApiLimiter(req, res, next);
         return next();
       }
       console.warn(`[auth] missing capability (${required.join(' or ')}) for ${req.method} ${req.originalUrl || req.path}`);

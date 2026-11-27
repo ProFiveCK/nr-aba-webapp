@@ -219,6 +219,7 @@ export function PayPeriods() {
     const activeCount = activeEntries.length;
     const unpayable = activeEntries.filter((e) => e.bank_ready === false);
     const unpriced = LEVELS.filter((lvl) => lvl !== 'LV0' && entries.some((e) => e.active && e.level === lvl && Number(e.amount) <= 0));
+    const away = entries.filter((e) => e.no_attendance && e.level !== 'LV0');
     const isDraft = selected.status === 'draft';
     const status = runStatus(selected);
     const total = activeEntries.reduce((sum, e) => sum + Number(e.amount), 0);
@@ -276,6 +277,11 @@ export function PayPeriods() {
         {isDraft && unpriced.length > 0 && (
           <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <span className="font-semibold">No allowance set for {unpriced.join(', ')}.</span> Set it in <Link to="/fit-for-duty/settings" className="font-semibold underline">Settings</Link>, then update amounts.
+          </div>
+        )}
+        {isDraft && away.length > 0 && (
+          <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <span className="font-semibold">No attendance in the 14 days before the pay date:</span> {away.map((e) => `${e.full_name}${e.active ? ' (ticked)' : ''}`).join(', ')}
           </div>
         )}
         {unpayable.length > 0 && (
@@ -364,7 +370,10 @@ export function PayPeriods() {
                               className="h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-40"
                             />
                           </td>
-                          <td className="px-3 py-2 font-medium text-gray-900">{e.full_name}</td>
+                          <td className="px-3 py-2">
+                            <span className="font-medium text-gray-900">{e.full_name}</span>
+                            {e.no_attendance && <div className="text-xs font-semibold text-amber-700">No attendance (0 of {e.sessions_held})</div>}
+                          </td>
                           <td className="px-3 py-2 text-gray-700">{e.village || '—'}</td>
                           <td className="px-3 py-2 font-mono">
                             {e.bank_bsb} {e.bank_account}

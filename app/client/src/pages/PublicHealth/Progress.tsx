@@ -1,40 +1,65 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ClipboardList, Download, Printer, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Download, Printer, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate, todayIsoDate } from '../../lib/date';
-import { LEVELS, change, formatNumber, healthyRangeText, money, rangeFlag, useFitForDutyAccess } from '../../features/public-health/format';
+import { LEVELS, money, useFitForDutyAccess } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
-import { printCheckInSheet, printProgressReport } from './printing';
-import type { PublicHealthKpi, PublicHealthParticipant, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
+import { AttendanceMeter } from './charts';
+import { printProgressReport } from './printing';
+import type {
+  PublicHealthParticipant, PublicHealthProgramme, PublicHealthSession, PublicHealthTier, PublicHealthTierCode,
+} from '../../features/public-health/types';
+
+const WEEKS = 8;
+
+/** The Monday of the week a date falls in, as YYYY-MM-DD. */
+function weekOf(date: string) {
+  const d = new Date(`${date.slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+const addDays = (date: string, days: number) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+const shortDate = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 /**
- * How the programme is doing: who is where, what it costs each fortnight,
- * who is ready to move up or due a check-in, and how results have moved
- * since each participant's first check-in.
+ * How the programme is doing: who is where and what it costs each
+ * fortnight, attendance by programme and week, who is ready to move up or has
+ * stopped coming, and where everyone stands in their phase.
  */
 export function Progress() {
   const { isManager } = useFitForDutyAccess();
   const [participants, setParticipants] = useState<PublicHealthParticipant[]>([]);
-  const [kpis, setKpis] = useState<PublicHealthKpi[]>([]);
+  const [programmes, setProgrammes] = useState<PublicHealthProgramme[]>([]);
+  const [sessions, setSessions] = useState<PublicHealthSession[]>([]);
   const [tiers, setTiers] = useState<PublicHealthTier[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | PublicHealthTierCode>('all');
   const [village, setVillage] = useState('all');
+  const weeks = useMemo(() => {
+    const last = weekOf(todayIsoDate());
+    return Array.from({ length: WEEKS }, (_, i) => addDays(last, (i - WEEKS + 1) * 7));
+  }, []);
 
   useEffect(() => {
     (async () => {
       try {
-        const [people, measures, levels] = await Promise.all([
+        const [people, progs, held, levels] = await Promise.all([
           apiClient.get<PublicHealthParticipant[]>('/public-health/participants'),
-          apiClient.get<PublicHealthKpi[]>('/public-health/kpis'),
+          apiClient.get<PublicHealthProgramme[]>('/public-health/programmes'),
+          apiClient.get<PublicHealthSession[]>(`/public-health/sessions?from=${weeks[0]}`),
           isManager ? apiClient.get<PublicHealthTier[]>('/public-health/tiers') : Promise.resolve([]),
         ]);
         setParticipants(people || []);
-        setKpis(measures || []);
+        setProgrammes(progs || []);
+        setSessions(held || []);
         setTiers(levels || []);
       } catch (err) {
         setError((err as Error)?.message || 'Progress could not be loaded.');
@@ -42,11 +67,10 @@ export function Progress() {
         setLoading(false);
       }
     })();
-  }, [isManager]);
+  }, [isManager, weeks]);
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
   const villages = useMemo(() => [...new Set(active.map((p) => p.village?.trim()).filter(Boolean) as string[])].sort(), [active]);
-  const shownKpis = useMemo(() => kpis.filter((kpi) => kpi.active), [kpis]);
   const rows = useMemo(() => {
     const term = search.trim().toLowerCase();
     return active.filter((p) =>
@@ -56,38 +80,28 @@ export function Progress() {
   }, [active, search, levelFilter, village]);
   const scope = [levelFilter !== 'all' ? levelFilter : 'All levels', village !== 'all' ? village : 'all villages', search ? `matching "${search}"` : ''].filter(Boolean).join(', ');
 
-  // Programme results per measure: how many moved the right way since their first check-in.
-  const results = useMemo(() => shownKpis.map((kpi) => {
-    let measured = 0, compared = 0, better = 0, worse = 0, healthyNow = 0, healthyFirst = 0, firstSum = 0, lastSum = 0;
-    const hasRange = kpi.healthy_min !== null || kpi.healthy_max !== null;
-    for (const p of rows) {
-      const last = p.latest[kpi.code];
-      const first = p.baseline[kpi.code];
-      if (!last) continue;
-      measured += 1;
-      if (hasRange && !rangeFlag(kpi, last.value)) healthyNow += 1;
-      if (first && first.assessed_on !== last.assessed_on) {
-        compared += 1;
-        firstSum += first.value;
-        lastSum += last.value;
-        if (hasRange && !rangeFlag(kpi, first.value)) healthyFirst += 1;
-        const moved = change(kpi, first.value, last.value);
-        if (moved?.better === true) better += 1;
-        if (moved?.better === false) worse += 1;
-      }
+  // Attendance per programme per week; a session nobody came to is not shown.
+  const byWeek = useMemo(() => {
+    const table = new Map<string, Map<string, number>>();
+    for (const s of sessions) {
+      if (!s.attended) continue;
+      if (!table.has(s.programme_id)) table.set(s.programme_id, new Map());
+      const row = table.get(s.programme_id)!;
+      row.set(weekOf(s.held_on), (row.get(weekOf(s.held_on)) ?? 0) + s.attended);
     }
-    return { kpi, measured, compared, better, worse, hasRange, healthyNow, healthyFirst, firstAvg: compared ? firstSum / compared : null, lastAvg: compared ? lastSum / compared : null };
-  }).filter((r) => r.measured), [shownKpis, rows]);
+    return table;
+  }, [sessions]);
+  const shownProgrammes = programmes.filter((p) => p.active || byWeek.has(p.id));
 
   const downloadCsv = () => {
     const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Name', 'Reference', 'Village', 'Workplace', 'Level', 'Ready for', 'Enrolled', 'Last check-in', 'Next check-in', 'Goals met', 'Goals open',
-      ...(isManager ? ['Allowance per fortnight'] : []),
-      ...shownKpis.flatMap((kpi) => [`${kpi.label} first${kpi.unit ? ` (${kpi.unit})` : ''}`, `${kpi.label} latest${kpi.unit ? ` (${kpi.unit})` : ''}`])];
+    const header = ['Name', 'Reference', 'Village', 'Workplace', 'Level', 'Ready for', 'Enrolled', 'Phase', 'Phase start', 'Phase end',
+      'Sessions held', 'Sessions attended', 'Points on offer', 'Points earned', 'Last attended', 'Sessions attended (all)', 'No attendance in 2 weeks',
+      ...(isManager ? ['Allowance per fortnight'] : [])];
     const lines = rows.map((p) => [
-      p.full_name, p.external_ref, p.village, p.workplace, p.current_level, p.ready_level, p.enrolled_on, p.last_assessed_on, p.next_due_on, p.goals_met, p.goals_open,
+      p.full_name, p.external_ref, p.village, p.workplace, p.current_level, p.ready_level, p.enrolled_on, p.phase.number, p.phase.start, p.phase.end,
+      p.phase.held, p.phase.attended, p.phase.available, p.phase.earned, p.last_attended_on, p.sessions_attended_total, p.not_attending ? 'Yes' : 'No',
       ...(isManager ? [p.allowance.toFixed(2)] : []),
-      ...shownKpis.flatMap((kpi) => [p.baseline[kpi.code]?.value ?? '', p.latest[kpi.code]?.value ?? '']),
     ].map(quote).join(','));
     const blob = new Blob([[header.map(quote).join(','), ...lines].join('\r\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -102,22 +116,17 @@ export function Progress() {
   if (error) return <div className="app-panel p-6"><EmptyState title={error} /></div>;
 
   const ready = active.filter((p) => p.ready_level);
-  const overdue = active.filter((p) => p.check_in_status !== 'ok');
+  const away = active.filter((p) => p.not_attending);
   const cost = active.reduce((sum, p) => sum + p.allowance, 0);
 
   return (
     <div className="space-y-6">
       <section className="app-panel p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 className="wellness-section-title">Programme progress</h2>
-          </div>
+          <h2 className="wellness-section-title">Programme progress</h2>
           <div className="flex flex-wrap gap-2 self-start">
-            <button onClick={() => printCheckInSheet(rows, kpis)} className="toolbar-button" >
-              <ClipboardList size={16} aria-hidden="true" />Print check-in sheet
-            </button>
             <button onClick={downloadCsv} className="toolbar-button"><Download size={16} aria-hidden="true" />Download CSV</button>
-            <button onClick={() => printProgressReport(rows, kpis, { tiers, showAllowance: isManager, scope })} className="toolbar-button wellness-primary">
+            <button onClick={() => printProgressReport(rows, programmes, { tiers, showAllowance: isManager, scope })} className="toolbar-button wellness-primary">
               <Printer size={16} aria-hidden="true" />Print report
             </button>
           </div>
@@ -126,93 +135,33 @@ export function Progress() {
         <div className={`mt-5 grid grid-cols-2 gap-3 ${isManager ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
           <Stat label="Active participants" value={String(active.length)} />
           <Stat label="Ready to move up" value={String(ready.length)} tone={ready.length ? 'text-emerald-700' : undefined} />
-          <Stat label="Check-in due" value={String(overdue.length)} tone={overdue.length ? 'text-amber-700' : undefined} />
+          <Stat label="No attendance in 2 weeks" value={String(away.length)} tone={away.length ? 'text-amber-700' : undefined} />
           {isManager && <Stat label="Allowance per fortnight" value={money(cost)} detail={`${money(cost * 26)} a year at current levels`} />}
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="app-panel p-6">
-          <h3 className="text-base font-semibold text-gray-900">By level</h3>
-          <table className="mt-3 w-full text-sm">
-            <thead className="text-left text-xs uppercase tracking-wide text-gray-500">
-              <tr><th className="py-1.5">Level</th><th className="py-1.5 text-right">Participants</th>{isManager && <><th className="py-1.5 text-right">Each</th><th className="py-1.5 text-right">Per fortnight</th></>}</tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {LEVELS.map((level) => {
-                const people = active.filter((p) => p.current_level === level);
-                const each = tiers.find((t) => t.code === level)?.monthly_amount ?? 0;
-                return (
-                  <tr key={level} className={people.length ? '' : 'text-gray-400'}>
-                    <td className="py-2"><LevelBadge level={level} /></td>
-                    <td className="py-2 text-right tabular-nums">
-                      {people.length}
-                      <span className="ml-2 inline-block h-1.5 w-16 overflow-hidden rounded-full bg-[#dbe4f3] align-middle" aria-hidden="true">
-                        <span className="block h-full rounded-full bg-brand" style={{ width: `${active.length ? (people.length / active.length) * 100 : 0}%` }} />
-                      </span>
-                    </td>
-                    {isManager && <td className="py-2 text-right tabular-nums">{level === 'LV0' ? '—' : money(each)}</td>}
-                    {isManager && <td className="py-2 text-right font-medium tabular-nums">{money(people.reduce((s, p) => s + p.allowance, 0))}</td>}
-                  </tr>
-                );
-              })}
-            </tbody>
-            {isManager && (
-              <tfoot className="border-t border-gray-300 font-semibold">
-                <tr><td className="py-2">Total</td><td className="py-2 text-right tabular-nums">{active.length}</td><td /><td className="py-2 text-right tabular-nums">{money(cost)}</td></tr>
-              </tfoot>
-            )}
-          </table>
-        </section>
-
-        <section className="app-panel p-6">
-          <h3 className="flex items-center gap-2 text-base font-semibold text-gray-900"><TrendingUp size={18} className="text-emerald-700" aria-hidden="true" />Ready to move up</h3>
-          {!ready.length ? (
-            <p className="mt-3 text-sm text-gray-600">Nobody yet.</p>
-          ) : (
-            <ul className="mt-3 divide-y divide-gray-100">
-              {ready.map((p) => (
-                <li key={p.id} className="flex items-center justify-between gap-3 py-2">
-                  <Link to={`/fit-for-duty/participants/${p.id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
-                  <span className="flex items-center gap-1.5 text-sm"><LevelBadge level={p.current_level} /><span aria-hidden="true">→</span><span className="sr-only">to</span><LevelBadge level={p.ready_level!} /></span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
       <section className="app-panel p-6">
-        <h3 className="text-base font-semibold text-gray-900">Results across the programme</h3>
-        {!results.length ? (
-          <p className="mt-3 text-sm text-gray-600">No check-ins recorded yet.</p>
-        ) : (
+        <h3 className="text-base font-semibold text-gray-900">Attendance by week</h3>
+        {!shownProgrammes.length ? <p className="mt-3 text-sm text-gray-600">No programmes yet.</p> : (
           <div className="data-table-wrap mt-3">
             <div className="data-table-scroll relative">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th className="px-3 py-2">Measure</th>
-                    <th className="px-3 py-2 text-right">Measured</th>
-                    <th className="px-3 py-2 text-right">Average first</th>
-                    <th className="px-3 py-2 text-right">Average latest</th>
-                    <th className="px-3 py-2 text-right">Improved</th>
-                    <th className="px-3 py-2 text-right">Worse</th>
-                    <th className="px-3 py-2 text-right">In healthy range</th>
+                    <th className="sticky left-0 z-10 bg-[#f3f6fa] px-3 py-2">Programme</th>
+                    {weeks.map((w) => <th key={w} className="px-3 py-2 text-right">{shortDate(w)}</th>)}
                   </tr>
                 </thead>
                 <tbody>
-                  {results.map((r) => (
-                    <tr key={r.kpi.code}>
-                      <td className="px-3 py-2 font-medium text-gray-900">{r.kpi.label}{r.kpi.unit && <span className="ml-1 text-xs text-gray-500">{r.kpi.unit}</span>}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{r.measured}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{r.firstAvg === null ? '—' : formatNumber(r.kpi, r.firstAvg)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{r.lastAvg === null ? '—' : formatNumber(r.kpi, r.lastAvg)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{r.kpi.direction === 'none' ? '—' : r.better}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{r.kpi.direction === 'none' ? '—' : r.worse}</td>
-                      <td className="px-3 py-2 text-right tabular-nums" title={r.hasRange ? `Healthy: ${healthyRangeText(r.kpi)}` : undefined}>
-                        {r.hasRange ? <>{r.healthyNow} of {r.measured}{r.compared > 0 && <span className="ml-1 text-xs text-gray-500">(was {r.healthyFirst} of {r.compared})</span>}</> : '—'}
+                  {shownProgrammes.map((p) => (
+                    <tr key={p.id}>
+                      <td className="sticky left-0 bg-white px-3 py-2">
+                        <Link to={`/fit-for-duty/programmes/${p.id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{p.name}</Link>
                       </td>
+                      {weeks.map((w) => {
+                        const n = byWeek.get(p.id)?.get(w);
+                        return <td key={w} className={`px-3 py-2 text-right tabular-nums ${n ? 'text-gray-900' : 'text-gray-300'}`}>{n ?? '—'}</td>;
+                      })}
                     </tr>
                   ))}
                 </tbody>
@@ -222,10 +171,41 @@ export function Progress() {
         )}
       </section>
 
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <section className="app-panel p-6">
+          <h3 className="text-base font-semibold text-gray-900">By level</h3>
+          <table className="mt-3 w-full text-sm">
+            <thead className="text-left text-xs uppercase tracking-wide text-gray-500">
+              <tr><th className="py-1.5">Level</th><th className="py-1.5 text-right">People</th>{isManager && <th className="py-1.5 text-right">Per fortnight</th>}</tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {LEVELS.map((level) => {
+                const people = active.filter((p) => p.current_level === level);
+                return (
+                  <tr key={level} className={people.length ? '' : 'text-gray-400'}>
+                    <td className="py-2"><LevelBadge level={level} /></td>
+                    <td className="py-2 text-right tabular-nums">{people.length}</td>
+                    {isManager && <td className="py-2 text-right font-medium tabular-nums">{money(people.reduce((s, p) => s + p.allowance, 0))}</td>}
+                  </tr>
+                );
+              })}
+            </tbody>
+            {isManager && (
+              <tfoot className="border-t border-gray-300 font-semibold">
+                <tr><td className="py-2">Total</td><td className="py-2 text-right tabular-nums">{active.length}</td><td className="py-2 text-right tabular-nums">{money(cost)}</td></tr>
+              </tfoot>
+            )}
+          </table>
+        </section>
+
+        <PeopleList title="Ready to move up" icon={<TrendingUp size={18} className="text-emerald-700" aria-hidden="true" />} people={ready}
+          right={(p) => <span className="flex items-center gap-1.5 text-sm"><LevelBadge level={p.current_level} /><span aria-hidden="true">→</span><span className="sr-only">to</span><LevelBadge level={p.ready_level!} /></span>} />
+        <PeopleList title="No attendance in 2 weeks" icon={<AlertTriangle size={18} className="text-amber-700" aria-hidden="true" />} people={away}
+          right={(p) => <span className="text-xs text-gray-500">Last {formatDate(p.last_attended_on)}</span>} />
+      </div>
+
       <section className="app-panel p-6">
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-          <h3 className="text-base font-semibold text-gray-900">Participant results</h3>
-        </div>
+        <h3 className="text-base font-semibold text-gray-900">Participants</h3>
         <div className="wellness-filterbar">
           <input type="search" aria-label="Search participants" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, village, workplace" className="wellness-input min-w-0 flex-1 sm:max-w-xs" />
           <select aria-label="Filter by level" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value as typeof levelFilter)} className="wellness-input">
@@ -246,43 +226,26 @@ export function Progress() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th className="sticky left-0 z-10 bg-[#f3f6fa] px-3 py-2">Participant</th>
+                    <th className="px-3 py-2">Participant</th>
                     <th className="px-3 py-2">Level</th>
-                    <th className="px-3 py-2">Last check-in</th>
-                    <th className="px-3 py-2 text-right">Goals met</th>
-                    {shownKpis.map((kpi) => (
-                      <th key={kpi.code} className="min-w-[4.5rem] max-w-[7.5rem] whitespace-normal! px-3 py-2 text-right align-bottom leading-tight">{kpi.label}{kpi.unit && <div className="text-[10px] font-medium normal-case text-gray-400">{kpi.unit}</div>}</th>
-                    ))}
+                    <th className="px-3 py-2">Phase</th>
+                    <th className="px-3 py-2">Sessions</th>
+                    <th className="px-3 py-2 text-right">Points</th>
+                    <th className="px-3 py-2">Last attended</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((p) => (
                     <tr key={p.id}>
-                      <td className="sticky left-0 bg-white px-3 py-2">
+                      <td className="px-3 py-2">
                         <Link to={`/fit-for-duty/participants/${p.id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
                         <div className="text-xs text-gray-500">{p.village || '—'}</div>
                       </td>
                       <td className="px-3 py-2"><LevelBadge level={p.current_level} />{p.ready_level && <div className="mt-0.5 text-xs font-semibold text-emerald-700">Ready for {p.ready_level}</div>}</td>
-                      <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatDate(p.last_assessed_on)}{p.check_in_status === 'overdue' && <div className="text-xs font-semibold text-amber-700">Overdue</div>}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{p.goals_open ? `${p.goals_met} of ${p.goals_open}` : '—'}</td>
-                      {shownKpis.map((kpi) => {
-                        const last = p.latest[kpi.code];
-                        const first = p.baseline[kpi.code];
-                        if (!last) return <td key={kpi.code} className="px-3 py-2 text-right text-gray-300">—</td>;
-                        const moved = first && first.assessed_on !== last.assessed_on ? change(kpi, first.value, last.value) : null;
-                        return (
-                          <td key={kpi.code} className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-                            <span className="font-medium text-gray-900">{formatNumber(kpi, last.value)}</span>
-                            {moved && moved.delta !== 0 && (
-                              <div className={`flex items-center justify-end gap-0.5 text-xs ${moved.better === null ? 'text-gray-500' : moved.better ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                {moved.delta < 0 ? <ArrowDown size={11} aria-hidden="true" /> : <ArrowUp size={11} aria-hidden="true" />}
-                                {moved.text.replace(/^[+−±]/, '').replace(kpi.unit ? ` ${kpi.unit}` : '', '')}
-                                {moved.better !== null && <span className="sr-only">{moved.better ? ' better' : ' worse'}</span>}
-                              </div>
-                            )}
-                          </td>
-                        );
-                      })}
+                      <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-600"><span className="font-semibold text-gray-800">{p.phase.number}</span> · to {formatDate(p.phase.end)}</td>
+                      <td className="px-3 py-2"><AttendanceMeter tally={p.phase} onTrack={p.phase.on_track} label={`${p.full_name}: sessions this phase`} compact /></td>
+                      <td className="px-3 py-2 text-right tabular-nums">{p.phase.earned} / {p.phase.available}</td>
+                      <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatDate(p.last_attended_on)}{p.not_attending && <div className="text-xs font-semibold text-amber-700">Not attending</div>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -292,6 +255,29 @@ export function Progress() {
         )}
       </section>
     </div>
+  );
+}
+
+function PeopleList({ title, icon, people, right }: {
+  title: string;
+  icon: React.ReactNode;
+  people: PublicHealthParticipant[];
+  right: (p: PublicHealthParticipant) => React.ReactNode;
+}) {
+  return (
+    <section className="app-panel p-6">
+      <h3 className="flex items-center gap-2 text-base font-semibold text-gray-900">{icon}{title}</h3>
+      {!people.length ? <p className="mt-3 text-sm text-gray-600">Nobody.</p> : (
+        <ul className="mt-3 max-h-72 divide-y divide-gray-100 overflow-y-auto">
+          {people.map((p) => (
+            <li key={p.id} className="flex items-center justify-between gap-3 py-2">
+              <Link to={`/fit-for-duty/participants/${p.id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
+              {right(p)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

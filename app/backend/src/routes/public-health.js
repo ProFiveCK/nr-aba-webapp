@@ -9,18 +9,20 @@ import { recordAudit } from '../services/auditService.js';
 import { PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
-import { bankDetailsComplete, levelRank } from '../lib/fitForDutyRules.js';
-import { closeGoalsReachedBy, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings } from '../services/publicHealthRecords.js';
-import healthRecordsRouter from './public-health-records.js';
+import { attendedNothing, bankDetailsComplete, levelRank, newCardCode, paidByDefault, payWindow, tally } from '../lib/fitForDutyRules.js';
+import {
+  attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
+} from '../services/publicHealthRecords.js';
+import attendanceRouter from './public-health-attendance.js';
 
 const router = express.Router();
-const HEALTH = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
+const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
 
 // The participant master record: every field a create, import or edit may
 // set, validated and cleaned the same way for all three.
 const PARTICIPANT_FIELDS = [
   'full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref',
-  'date_of_birth', 'sex', 'phone', 'workplace', 'emergency_contact', 'enrolled_on', 'consent_on', 'health_notes',
+  'date_of_birth', 'sex', 'phone', 'workplace', 'emergency_contact', 'enrolled_on', 'consent_on',
 ];
 const DATE_FIELDS = new Set(['date_of_birth', 'enrolled_on', 'consent_on']);
 
@@ -40,7 +42,6 @@ const participantValidators = (creating) => [
   body('emergency_contact').optional({ nullable: true }).isString().isLength({ max: 200 }),
   body('enrolled_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The enrolment date must be a date.'),
   body('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
-  body('health_notes').optional({ nullable: true }).isString().isLength({ max: 4000 }),
   body('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
 ];
 
@@ -62,18 +63,38 @@ const duplicateReference = (err) => {
 };
 
 /**
- * Writes a pay run's schedule: every active participant at their current
- * level and that level's amount. Creating a pay run and updating a draft both
- * come here, so the two always agree. Anyone in `unticked` stays left out;
- * LV0 is never paid.
+ * Inserts a participant with a new card code. A clash with an existing code
+ * is vanishingly rare, so it simply tries again with another.
  */
-async function writeEntries(client, periodId, unticked = []) {
-  await client.query('DELETE FROM public_health_period_entries WHERE period_id = $1', [periodId]);
-  const { rowCount } = await client.query(
-    `INSERT INTO public_health_period_entries (period_id, participant_id, level, active, amount)
-     SELECT $1, p.id, COALESCE(l.level, 'LV1'),
-            (COALESCE(l.level, 'LV1') <> 'LV0' AND NOT (p.id = ANY($2::uuid[]))),
-            COALESCE(t.monthly_amount, 0)
+async function insertParticipant(client, fields) {
+  for (let attempt = 0; ; attempt += 1) {
+    const all = { ...fields, card_code: newCardCode() };
+    const columns = Object.keys(all);
+    try {
+      await client.query('SAVEPOINT new_participant');
+      const { rows } = await client.query(
+        `INSERT INTO public_health_participants (${columns.join(', ')}, card_issued_on)
+         VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}, (NOW() AT TIME ZONE 'Pacific/Nauru')::date)
+         RETURNING *`,
+        Object.values(all)
+      );
+      await client.query('RELEASE SAVEPOINT new_participant');
+      return rows[0];
+    } catch (err) {
+      await client.query('ROLLBACK TO SAVEPOINT new_participant');
+      if (err.constraint === 'idx_ph_participants_card' && attempt < 5) continue;
+      throw duplicateReference(err);
+    }
+  }
+}
+
+/** Each active participant's level, allowance and attendance in a pay run's window. */
+async function payRunPeople(client, paidDate) {
+  const { from, to } = payWindow(paidDate);
+  const sessions = await heldSessions(client, from, to);
+  const attended = await attendanceBy(client, sessions.map((s) => s.id));
+  const { rows } = await client.query(
+    `SELECT p.id, COALESCE(l.level, 'LV1') AS level, COALESCE(t.monthly_amount, 0) AS amount
        FROM public_health_participants p
        LEFT JOIN LATERAL (
          SELECT level
@@ -84,8 +105,34 @@ async function writeEntries(client, periodId, unticked = []) {
           LIMIT 1
        ) l ON TRUE
        LEFT JOIN public_health_tiers t ON t.code = COALESCE(l.level, 'LV1')
-      WHERE p.status = 'active'`,
-    [periodId, unticked]
+      WHERE p.status = 'active'`
+  );
+  return rows.map((row) => ({ ...row, attendance: tally(sessions, attended.get(row.id) || new Set(), from, to) }));
+}
+
+/**
+ * Writes a pay run's schedule: every active participant at their current
+ * level and that level's amount, paid unless they are at LV0 or came to none
+ * of the sessions held in the 14 days before the pay date. Creating a pay run
+ * and updating a draft both come here, so the two always agree.
+ *
+ * `overrides` holds the officer's own ticks and unticks, by participant id;
+ * they stand while they still differ from what the rule would choose.
+ */
+async function writeEntries(client, period, overrides = new Map()) {
+  await client.query('DELETE FROM public_health_period_entries WHERE period_id = $1', [period.id]);
+  const rows = (await payRunPeople(client, period.paid_date)).map((person) => {
+    const auto = paidByDefault(person.level, person.attendance);
+    const chosen = overrides.has(person.id) ? overrides.get(person.id) : auto;
+    const active = person.level !== 'LV0' && chosen;
+    return [person.id, person.level, active, person.amount, active !== auto, person.attendance.held, person.attendance.attended];
+  });
+  const column = (i) => rows.map((row) => row[i]);
+  const { rowCount } = await client.query(
+    `INSERT INTO public_health_period_entries
+       (period_id, participant_id, level, active, amount, is_manual_override, sessions_held, sessions_attended)
+     SELECT $1, * FROM unnest($2::uuid[], $3::text[], $4::boolean[], $5::numeric[], $6::boolean[], $7::int[], $8::int[])`,
+    [period.id, column(0), column(1), column(2), column(3), column(4), column(5), column(6)]
   );
   return rowCount;
 }
@@ -173,68 +220,69 @@ router.get('/settings', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), asy
 router.put(
   '/settings',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  [body('department_code').optional({ nullable: true, checkFalsy: true }).matches(/^\d{2}$/).withMessage('The department code is two digits.')],
+  [
+    body('department_code').optional({ nullable: true, checkFalsy: true }).matches(/^\d{2}$/).withMessage('The department code is two digits.'),
+    body('phase_weeks').optional().isInt({ min: 1, max: 104 }).withMessage('A phase is 1 to 104 weeks.'),
+    body('attendance_percent').optional().isInt({ min: 1, max: 100 }).withMessage('Attendance needed is 1 to 100%.'),
+  ],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const before = await loadProgrammeSettings();
-    const code = req.body.department_code ? String(req.body.department_code).trim() : null;
-    await pool.query(
-      'UPDATE public_health_settings SET department_code = $1, updated_by = $2, updated_at = NOW() WHERE id = TRUE',
-      [code, req.user.id]
-    );
+    const updates = collectUpdates(req.body, ['department_code', 'phase_weeks', 'attendance_percent']);
+    if ('department_code' in updates) updates.department_code = updates.department_code ? String(updates.department_code).trim() : null;
+    for (const key of ['phase_weeks', 'attendance_percent']) if (key in updates) updates[key] = Number(updates[key]);
+    if (Object.keys(updates).length) {
+      const { clause, values } = buildUpdateAssignments({ ...updates, updated_by: req.user.id }, 0);
+      await pool.query(`UPDATE public_health_settings SET ${clause}, updated_at = NOW() WHERE id = TRUE`, values);
+    }
     const after = await loadProgrammeSettings();
     await recordAudit({
       actor: req.user,
       action: 'public_health.settings.updated',
       entityType: 'public_health_settings',
       entityId: 'programme',
-      before: { department_code: before.department_code },
-      after: { department_code: after.department_code },
+      before: Object.fromEntries(Object.keys(updates).map((key) => [key, before[key]])),
+      after: Object.fromEntries(Object.keys(updates).map((key) => [key, after[key]])),
     });
     res.json(after);
   }
 );
 
 // ===== Participants =====
-// Everyone on the programme, with their health summary. The specialist gets
-// the same list without bank details.
-router.get('/participants', HEALTH, async (req, res) => {
+// Everyone on the programme, with where they stand. Attendance staff get the
+// same list without bank details.
+router.get('/participants', STAFF, async (req, res) => {
   res.json(await loadParticipantSummaries(pool, { user: req.user }));
 });
 
 router.post(
   '/participants',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  participantValidators(true),
+  [...participantValidators(true), body('level').optional().isIn(PUBLIC_HEALTH_TIERS).withMessage('Choose a level.')],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    const fields = participantFields(req.body);
     const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
-    const columns = [...Object.keys(fields), 'bank_account_enc', 'created_by'];
-    const values = [...Object.values(fields), encryptSecret(bankAccount), req.user.id];
+    const level = req.body.level || 'LV1';
     // A participant without a level row would be paid as nothing, so the two
     // inserts stand or fall together.
     const participant = await withTransaction(pool, async (client) => {
-      const { rows } = await client.query(
-        `INSERT INTO public_health_participants (${columns.join(', ')})
-         VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})
-         RETURNING *`,
-        values
-      ).catch((err) => { throw duplicateReference(err); });
+      const created = await insertParticipant(client, {
+        ...participantFields(req.body), bank_account_enc: encryptSecret(bankAccount), created_by: req.user.id,
+      });
       await client.query(
         `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
-         VALUES ($1, 'LV1', 'initial', $2)`,
-        [rows[0].id, req.user.id]
+         VALUES ($1, $2, 'initial', $3)`,
+        [created.id, level, req.user.id]
       );
-      return rows[0];
+      return created;
     });
-    const { bank_account_enc: _enc, ...audited } = participant;
+    const { bank_account_enc: _enc, card_code: _card, ...audited } = participant;
     await recordAudit({
       actor: req.user,
       action: 'public_health.participant.created',
       entityType: 'public_health_participant',
       entityId: participant.id,
-      after: { ...audited, bank_account: bankAccount },
+      after: { ...audited, level, bank_account: bankAccount },
     });
     res.status(201).json(await loadParticipantRecord(pool, participant.id, req.user));
   }
@@ -269,19 +317,15 @@ router.post(
               continue;
             }
           }
-          const fields = participantFields(item, ['full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref', 'phone', 'workplace']);
-          const columns = [...Object.keys(fields), 'bank_account_enc', 'created_by'];
-          const values = [...Object.values(fields), encryptSecret(item?.bank_account ? String(item.bank_account).trim() : null), req.user.id];
-          const { rows } = await client.query(
-            `INSERT INTO public_health_participants (${columns.join(', ')})
-             VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})
-             RETURNING id`,
-            values
-          );
+          const created = await insertParticipant(client, {
+            ...participantFields(item, ['full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref', 'phone', 'workplace']),
+            bank_account_enc: encryptSecret(item?.bank_account ? String(item.bank_account).trim() : null),
+            created_by: req.user.id,
+          });
           await client.query(
             `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
              VALUES ($1, 'LV1', 'import', $2)`,
-            [rows[0].id, req.user.id]
+            [created.id, req.user.id]
           );
           created += 1;
         }
@@ -417,15 +461,13 @@ router.patch(
            VALUES ($1, $2, $3, $4, $5)`,
           [participant.id, newLevel, direction, reasonText, req.user.id]
         );
-        // Goals toward a level the participant now holds have done their job.
-        const goalsClosed = await closeGoalsReachedBy(client, participant.id, newLevel);
-        return { participant, currentLevel, newLevel, reasonText, goalsClosed };
+        return { participant, currentLevel, newLevel, reasonText };
       });
       if (!changed) {
         res.status(404).json({ message: 'Participant not found.' });
         return;
       }
-      const { participant, currentLevel, newLevel, reasonText, goalsClosed } = changed;
+      const { participant, currentLevel, newLevel, reasonText } = changed;
       await recordAudit({
         actor: req.user,
         action: 'public_health.participant.level_changed',
@@ -433,7 +475,6 @@ router.patch(
         entityId: participant.id,
         before: { level: currentLevel },
         after: { level: newLevel, reason: reasonText },
-        metadata: { goals_closed: goalsClosed },
       });
       res.json(await loadParticipantRecord(pool, participant.id, req.user));
     } catch (err) {
@@ -464,7 +505,7 @@ router.post(
            RETURNING *`,
           [req.body.paid_date, req.user.id]
         );
-        await writeEntries(client, rows[0].id);
+        await writeEntries(client, rows[0]);
         return rows[0];
       });
       await recordAudit({
@@ -482,8 +523,8 @@ router.post(
   }
 );
 
-// Brings a draft up to date with current levels, amounts and participants,
-// keeping anyone the officer had unticked left out.
+// Brings a draft up to date with current levels, amounts, attendance and
+// participants, keeping the officer's own ticks and unticks.
 router.post(
   '/pay-periods/:id/refresh',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
@@ -498,9 +539,9 @@ router.post(
         `SELECT count(*) FILTER (WHERE active AND amount > 0)::int AS paid, COALESCE(sum(amount) FILTER (WHERE active), 0) AS total
            FROM public_health_period_entries WHERE period_id = $1`, [period.id])).rows[0];
       const before = await totals();
-      const { rows: unticked } = await client.query(
-        `SELECT participant_id FROM public_health_period_entries WHERE period_id = $1 AND NOT active AND level <> 'LV0'`, [period.id]);
-      await writeEntries(client, period.id, unticked.map((r) => r.participant_id));
+      const { rows: chosen } = await client.query(
+        'SELECT participant_id, active FROM public_health_period_entries WHERE period_id = $1 AND is_manual_override', [period.id]);
+      await writeEntries(client, period, new Map(chosen.map((r) => [r.participant_id, r.active])));
       await client.query('UPDATE public_health_pay_periods SET updated_at = NOW() WHERE id = $1', [period.id]);
       return { period, before, after: await totals() };
     });
@@ -530,6 +571,7 @@ router.get(
       }
       const { rows: entries } = await pool.query(
         `SELECT e.id, e.participant_id, e.level, e.active, e.amount, e.is_manual_override,
+                e.sessions_held, e.sessions_attended,
                 p.full_name, p.bank_bsb, p.bank_account_enc, p.bank_account_name, p.village
            FROM public_health_period_entries e
            JOIN public_health_participants p ON p.id = e.participant_id
@@ -542,7 +584,12 @@ router.get(
         entries: entries.map((e) => {
           const { bank_account_enc, ...rest } = e;
           const bankAccount = decryptSecret(bank_account_enc);
-          return { ...rest, bank_account: bankAccount, bank_ready: bankDetailsComplete(e.bank_bsb, bankAccount) };
+          return {
+            ...rest,
+            bank_account: bankAccount,
+            bank_ready: bankDetailsComplete(e.bank_bsb, bankAccount),
+            no_attendance: e.sessions_held !== null && attendedNothing({ held: e.sessions_held, attended: e.sessions_attended }),
+          };
         }),
       });
     } catch (err) {
@@ -571,14 +618,20 @@ router.put(
         if (rows[0].status !== 'draft') return { notDraft: true };
         let updated = 0;
         for (const e of entries) {
+          const { rows: [entry] } = await client.query(
+            `SELECT level, sessions_held, sessions_attended FROM public_health_period_entries
+              WHERE period_id = $1 AND participant_id = $2`,
+            [rows[0].id, e?.participant_id]
+          );
+          if (!entry) continue;
           // LV0 (demoted, no payment) is never activatable — forced inactive.
+          const active = entry.level !== 'LV0' && e?.active === true;
+          const auto = paidByDefault(entry.level, { held: entry.sessions_held ?? 0, attended: entry.sessions_attended ?? 0 });
           const { rowCount } = await client.query(
             `UPDATE public_health_period_entries
-                SET active = CASE WHEN level = 'LV0' THEN FALSE ELSE $1 END,
-                    updated_at = NOW()
-              WHERE period_id = $2
-                AND participant_id = $3`,
-            [e?.active === true, rows[0].id, e?.participant_id]
+                SET active = $1, is_manual_override = $2, updated_at = NOW()
+              WHERE period_id = $3 AND participant_id = $4`,
+            [active, active !== auto, rows[0].id, e.participant_id]
           );
           updated += rowCount;
         }
@@ -660,7 +713,7 @@ router.get('/review', requirePermission(PERMISSIONS.PUBLIC_HEALTH_REVIEW), async
   }
 });
 
-// Health records: measures, check-ins, goals and the single participant record.
-router.use(healthRecordsRouter);
+// Attendance: programmes, sessions, scanning, cards and the single participant record.
+router.use(attendanceRouter);
 
 export default router;

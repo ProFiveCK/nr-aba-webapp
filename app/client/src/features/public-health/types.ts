@@ -10,58 +10,79 @@ export interface PublicHealthTier {
   description?: string;
 }
 
-/** One measure in the catalogue the specialist agrees (weight, waist, blood pressure…). */
-export interface PublicHealthKpi {
+/** A programme people attend: a walking group, a cooking class. */
+export interface PublicHealthProgramme {
   id: string;
-  code: string;
-  label: string;
-  unit: string | null;
-  decimals: number;
-  /** Which way is better; `none` is recorded only (height). */
-  direction: 'lower' | 'higher' | 'none';
-  healthy_min: number | null;
-  healthy_max: number | null;
-  /** Accepted entry range, to catch typing mistakes. */
-  min_value: number | null;
-  max_value: number | null;
-  /** Worked out by the server, never typed in. */
-  calculation: 'bmi' | null;
-  description: string | null;
+  name: string;
+  schedule: string | null;
+  location: string | null;
+  /** Points one attendance earns. */
+  points: number;
   active: boolean;
-  sort_order: number;
+  /** Sessions somebody attended. */
+  sessions_held: number;
+  last_held_on: string | null;
+  attendances: number;
+  created_at: string;
+  updated_at: string;
 }
 
-export interface MeasuredValue {
-  value: number;
-  assessed_on: string;
-}
-
-export interface PublicHealthGoal {
-  id: string;
+/** Someone on a session's register. */
+export interface PublicHealthAttendee {
   participant_id: string;
-  kpi_id: string;
-  kpi_code: string;
-  target_level: PublicHealthTierCode;
-  comparator: 'at_most' | 'at_least';
-  target_value: number;
-  baseline_value: number | null;
-  set_on: string;
-  due_on: string | null;
-  status: 'open' | 'achieved' | 'withdrawn';
-  closed_on: string | null;
-  notes: string | null;
-  /** Worked out by the server from the latest check-in since the goal was set. */
-  latest_value: number | null;
-  latest_on: string | null;
+  full_name: string;
+  external_ref: string | null;
+  village: string | null;
+  status: 'active' | 'inactive';
+  current_level: PublicHealthTierCode;
+  method: 'scan' | 'name';
+  recorded_at: string;
+  recorded_by: string | null;
+}
+
+export interface PublicHealthSession {
+  id: string;
+  programme_id: string;
+  programme: string;
+  location: string | null;
+  schedule: string | null;
+  held_on: string;
+  points: number;
+  attended: number;
+  opened_by: string | null;
+  created_at: string;
+  /** Present on a single session. */
+  attendance?: PublicHealthAttendee[];
+}
+
+/** Attendance against what was on offer, between two dates. */
+export interface AttendanceTally {
+  held: number;
+  attended: number;
+  /** Points on offer and points earned. */
+  available: number;
+  earned: number;
+}
+
+export interface PublicHealthPhase extends AttendanceTally {
+  number: number;
+  start: string;
+  end: string;
+}
+
+export interface PublicHealthCurrentPhase extends PublicHealthPhase {
+  /** Nothing missed that the rule needs, so far. */
+  on_track: boolean;
+}
+
+export interface PublicHealthCompletedPhase extends PublicHealthPhase {
   met: boolean;
-  /** 0 at the baseline, 1 at the target; null with no baseline. */
-  progress: number | null;
 }
 
 export interface PublicHealthParticipant {
   id: string;
   full_name: string;
-  /** Present only for officers; the specialist never receives bank details. */
+  /** Present only for officers; attendance staff never receive bank details. */
   bank_bsb?: string | null;
   bank_account?: string | null;
   bank_account_name?: string | null;
@@ -76,36 +97,35 @@ export interface PublicHealthParticipant {
   emergency_contact?: string | null;
   enrolled_on?: string | null;
   consent_on?: string | null;
-  health_notes?: string | null;
+  /** As printed on the card and held in its QR code: FFD-K7QM-2XPA. */
+  card: string | null;
+  card_issued_on?: string | null;
   current_level: PublicHealthTierCode;
   level_since?: string | null;
   /** Paid each pay run at the current level. */
   allowance: number;
-  last_assessed_on: string | null;
-  next_due_on: string | null;
-  assessment_count: number;
-  check_in_status: 'none' | 'overdue' | 'ok';
-  latest: Record<string, MeasuredValue>;
-  baseline: Record<string, MeasuredValue>;
-  goals: PublicHealthGoal[];
-  goals_open: number;
-  goals_met: number;
+  last_attended_on: string | null;
+  sessions_attended_total: number;
+  /** Worked out by the server from attendance and the programme settings. */
+  phase: PublicHealthCurrentPhase;
+  completed_phases: PublicHealthCompletedPhase[];
   ready_level: PublicHealthTierCode | null;
+  /** The last 14 days. */
+  recent: AttendanceTally;
+  not_attending: boolean;
   created_at: string;
   updated_at: string;
 }
 
-export interface PublicHealthAssessment {
-  id: string;
-  participant_id: string;
-  assessed_on: string;
-  assessor: string | null;
-  notes: string | null;
-  next_due_on: string | null;
+export interface PublicHealthAttendanceMark {
+  session_id: string;
+  held_on: string;
+  points: number;
+  programme_id: string;
+  programme: string;
+  method: 'scan' | 'name';
+  recorded_at: string;
   recorded_by: string | null;
-  values: Record<string, number>;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface PublicHealthLevelChange {
@@ -121,8 +141,17 @@ export interface PublicHealthLevelChange {
 
 export interface PublicHealthParticipantRecord extends PublicHealthParticipant {
   level_history: PublicHealthLevelChange[];
-  assessments: PublicHealthAssessment[];
-  all_goals: PublicHealthGoal[];
+  attendance: PublicHealthAttendanceMark[];
+  /** Sessions held so far this phase that they did not come to. */
+  phase_missed: { session_id: string; held_on: string; programme: string }[];
+}
+
+/** What the door sees after a scan. */
+export interface PublicHealthScanResult {
+  result: 'recorded' | 'already';
+  recorded_at: string | null;
+  participant: Pick<PublicHealthParticipant, 'id' | 'full_name' | 'external_ref' | 'village' | 'current_level' | 'card' | 'phase' | 'ready_level'>;
+  session: PublicHealthSession;
 }
 
 export interface PublicHealthPayPeriod {
@@ -148,6 +177,10 @@ export interface PublicHealthPeriodEntry {
   active: boolean;
   amount: number;
   is_manual_override: boolean;
+  /** Attendance in the 14 days before the pay date. */
+  sessions_held: number | null;
+  sessions_attended: number | null;
+  no_attendance: boolean;
   full_name: string;
   bank_bsb?: string | null;
   bank_account?: string | null;
@@ -156,9 +189,13 @@ export interface PublicHealthPeriodEntry {
   village?: string | null;
 }
 
-/** Programme-wide settings. The department code files every pay run's ABA. */
+/** Programme-wide settings. */
 export interface PublicHealthSettings {
+  /** Files every pay run's ABA. */
   department_code: string | null;
+  /** A completed phase with this share of the points on offer earns the next level. */
+  phase_weeks: number;
+  attendance_percent: number;
   updated_at?: string | null;
 }
 

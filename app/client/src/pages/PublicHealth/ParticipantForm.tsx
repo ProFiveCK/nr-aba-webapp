@@ -5,19 +5,20 @@ import { Button, Modal, ModalActions } from '../../components/Ui';
 import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { todayIsoDate } from '../../lib/date';
 import { Field, FieldSet, INPUT } from './fields';
-import { formatBsbInput } from '../../features/public-health/format';
-import type { PublicHealthParticipant, PublicHealthParticipantRecord } from '../../features/public-health/types';
+import { LEVELS, formatBsbInput } from '../../features/public-health/format';
+import type { PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode } from '../../features/public-health/types';
 
 const FIELDS = [
   'full_name', 'date_of_birth', 'sex', 'phone', 'village', 'workplace', 'emergency_contact',
-  'enrolled_on', 'consent_on', 'external_ref', 'health_notes',
+  'enrolled_on', 'consent_on', 'external_ref',
   'bank_bsb', 'bank_account', 'bank_account_name',
 ] as const;
 type FormState = Record<(typeof FIELDS)[number], string>;
 
 /**
- * Adds a participant or edits their master record. Officers only: it carries
- * bank details. Blank fields are sent as blank so a value can be cleared.
+ * Registers a participant, at the level the officer assigns, or edits their
+ * master record. Officers only: it carries bank details. Blank fields are
+ * sent as blank so a value can be cleared. Nothing about health is kept here.
  */
 export function ParticipantForm({ participant, onSaved, onClose }: {
   participant: PublicHealthParticipant | null;
@@ -30,6 +31,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     if (!participant) initial.enrolled_on = todayIsoDate();
     return initial;
   });
+  const [level, setLevel] = useState<PublicHealthTierCode>('LV1');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const set = (key: keyof FormState) => (value: string) => setForm((prev) => ({ ...prev, [key]: value }));
@@ -50,8 +52,8 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
       const payload = Object.fromEntries(FIELDS.map((key) => [key, form[key].trim() || null]));
       const record = participant
         ? await apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${participant.id}`, payload)
-        : await apiClient.post<PublicHealthParticipantRecord>('/public-health/participants', payload);
-      addToast(participant ? 'Participant details saved.' : `${record.full_name} added to the programme at LV1.`, 'success');
+        : await apiClient.post<PublicHealthParticipantRecord>('/public-health/participants', { ...payload, level });
+      addToast(participant ? 'Participant details saved.' : `${record.full_name} registered at ${record.current_level}.`, 'success');
       onSaved(record);
       onClose();
     } catch (err) {
@@ -63,7 +65,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
 
   return (
     <Modal
-      title={participant ? `Edit ${participant.full_name}` : 'Add participant'}
+      title={participant ? `Edit ${participant.full_name}` : 'Register participant'}
       onClose={onClose}
       closeDisabled={saving}
       closeLabel="Close participant form"
@@ -103,7 +105,14 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
         </FieldSet>
 
         <FieldSet title="Programme">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className={`grid gap-3 ${participant ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+            {!participant && (
+              <Field label="Level">
+                <select value={level} onChange={(e) => setLevel(e.target.value as PublicHealthTierCode)} className={INPUT}>
+                  {LEVELS.map((code) => <option key={code} value={code}>{code}</option>)}
+                </select>
+              </Field>
+            )}
             <Field label="Enrolled on">
               <AustralianDateInput value={form.enrolled_on} onChange={(e) => set('enrolled_on')(e.target.value)} className={INPUT} name="enrolled_on" />
             </Field>
@@ -114,9 +123,6 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
               <input {...text('external_ref')} placeholder="Optional ID" />
             </Field>
           </div>
-          <Field label="Health notes">
-            <textarea {...text('health_notes')} rows={3} placeholder="Conditions, medication, restrictions" />
-          </Field>
         </FieldSet>
 
         <FieldSet title="Bank details">
@@ -136,7 +142,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
         {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
         <ModalActions>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button type="submit" loading={saving}>{participant ? 'Save details' : 'Add participant'}</Button>
+          <Button type="submit" loading={saving}>{participant ? 'Save details' : 'Register'}</Button>
         </ModalActions>
       </form>
     </Modal>

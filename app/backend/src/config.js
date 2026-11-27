@@ -103,8 +103,10 @@ export const PERMISSIONS = {
   REVIEW_FOREX_TT: 'review_forex_tt',
   NOTIFY_FOREX_TT_SUBMISSIONS: 'notify_forex_tt_submissions',
   PUBLIC_HEALTH_MANAGE: 'public_health_manage',
-  // The health specialist: check-ins, measurements and goals, without bank
-  // details, levels or pay runs. The officer tick (manage) covers this too.
+  // Attendance staff: scan participant cards and keep session registers,
+  // without bank details, level changes or pay runs. The key predates the
+  // attendance programme (it was the health specialist's); only the label
+  // changed. The officer tick (manage) covers this too.
   PUBLIC_HEALTH_ASSESS: 'public_health_assess',
   PUBLIC_HEALTH_REVIEW: 'public_health_review',
   ADMIN: 'admin',
@@ -170,8 +172,8 @@ export const CAPABILITY_CATALOGUE = [
     label: 'Fit for Duty',
     capabilities: [
       { key: PERMISSIONS.PUBLIC_HEALTH_ACCESS, label: 'Open the Fit for Duty app' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants, levels and pay runs' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_ASSESS, label: 'Record health checks and goals (no bank details or pay runs)' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants, programmes, levels and pay runs' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_ASSESS, label: 'Take attendance (no bank details or pay runs)' },
       { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review Fit for Duty payment batches' },
     ],
   },

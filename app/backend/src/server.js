@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { usesAccountBudget } from './middleware/employeeApiLimit.js';
 import helmet from 'helmet';
 import { pool, initSchema } from './db.js';
 import dotenv from 'dotenv';
@@ -107,8 +108,8 @@ const generalLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: 'Too many requests. Please try again later.' },
-  // HR endpoints enforce an authenticated account budget in requirePermission.
-  skip: (req) => req.path.startsWith('/auth/') || req.path === '/hr' || req.path.startsWith('/hr/'),
+  // HR and Fit for Duty enforce an authenticated account budget in requirePermission.
+  skip: (req) => req.path.startsWith('/auth/') || usesAccountBudget(req.path),
 });
 app.use('/api', generalLimiter);
 

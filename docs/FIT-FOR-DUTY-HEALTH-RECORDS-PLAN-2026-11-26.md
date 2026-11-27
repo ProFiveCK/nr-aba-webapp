@@ -2,6 +2,8 @@
 
 Review and plan, 26 November 2026. Branch `claude/fit-duty-participant-records-1c6851`.
 
+**Superseded on 27 November 2026** by `FIT-FOR-DUTY-ATTENDANCE-PLAN-2026-11-27.md`: health measurements are taken in a separate system, and this app tracks attendance and points instead.
+
 ## 1. What the programme needs
 
 Fit for Duty does two jobs:

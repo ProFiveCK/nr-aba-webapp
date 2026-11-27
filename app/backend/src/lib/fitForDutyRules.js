@@ -1,11 +1,13 @@
 /**
- * Fit for Duty rules, in one place: when a goal counts as met, how far along
- * it is, when a participant is ready to move up a level, how BMI is worked
- * out, and when bank details are good enough to pay.
+ * Fit for Duty rules, in one place: which sessions count, when a participant
+ * has done enough at their level to move up, who a pay run leaves out by
+ * default, what a card code looks like, and when bank details are good enough
+ * to pay.
  *
  * The server applies these and sends the answers; the screens and printouts
  * show what they are given and never work any of it out again.
  */
+import { randomInt } from 'node:crypto';
 
 /**
  * Fit for Duty levels, lowest first. LV0 = demoted, no payment. Defined here
@@ -24,87 +26,124 @@ export function nextLevel(level) {
   return PUBLIC_HEALTH_TIERS[levelRank(level) + 1] ?? null;
 }
 
-/** Which way a goal on a measure points, from the way the measure improves. */
-export function defaultComparator(direction) {
-  if (direction === 'lower') return 'at_most';
-  if (direction === 'higher') return 'at_least';
-  return null;
+// ===== Dates (YYYY-MM-DD, calendar days in Nauru) =====
+
+const dayNumber = (date) => {
+  const [y, m, d] = String(date).slice(0, 10).split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 86400000;
+};
+
+/** The date `days` after `date` (before it, when negative). */
+export function addDays(date, days) {
+  return new Date((dayNumber(date) + days) * 86400000).toISOString().slice(0, 10);
 }
 
-const toNumber = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
+// ===== Cards =====
 
-export function meetsTarget(comparator, value, target) {
-  const v = toNumber(value);
-  const t = toNumber(target);
-  if (v === null || t === null || Number.isNaN(v) || Number.isNaN(t)) return false;
-  return comparator === 'at_most' ? v <= t : v >= t;
+// No 0/O, 1/I/L: a code read aloud or typed from a worn card is not misread.
+const CARD_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const CARD_CODE = /^[2-9A-HJKMNP-Z]{8}$/;
+
+/** A new random card code, as stored: eight characters. */
+export function newCardCode() {
+  return Array.from({ length: 8 }, () => CARD_ALPHABET[randomInt(CARD_ALPHABET.length)]).join('');
+}
+
+/** The code as printed on the card and held in its QR code: FFD-K7QM-2XPA. */
+export function cardLabel(code) {
+  return code ? `FFD-${code.slice(0, 4)}-${code.slice(4)}` : null;
 }
 
 /**
- * Where a goal stands, given the participant's latest value for its measure.
- *
- * Only a measurement taken on or after the day the goal was set counts: the
- * value before that is the baseline the goal was set against. Progress runs
- * from 0 at the baseline to 1 at the target, so a bar can show it; it is null
- * when there is no baseline to measure from.
+ * The stored code from whatever a scanner or a person typed — with or
+ * without the FFD prefix, dashes, spaces or lower case — or null when it
+ * cannot be a card code at all.
  */
-export function goalProgress(goal, latest) {
-  const counts = latest && latest.assessed_on && String(latest.assessed_on) >= String(goal.set_on);
-  const latestValue = counts ? toNumber(latest.value) : null;
-  const met = latestValue !== null && meetsTarget(goal.comparator, latestValue, goal.target_value);
-  const baseline = toNumber(goal.baseline_value);
-  const target = toNumber(goal.target_value);
-  let progress = null;
-  if (met) {
-    progress = 1;
-  } else if (baseline !== null && target !== null) {
-    const span = goal.comparator === 'at_most' ? baseline - target : target - baseline;
-    if (span > 0) {
-      const current = latestValue ?? baseline;
-      const moved = goal.comparator === 'at_most' ? baseline - current : current - baseline;
-      progress = Math.min(1, Math.max(0, moved / span));
-    } else {
-      progress = 0;
+export function readCardCode(text) {
+  let code = String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length === 11 && code.startsWith('FFD')) code = code.slice(3);
+  return CARD_CODE.test(code) ? code : null;
+}
+
+// ===== Attendance =====
+
+/**
+ * What a participant attended between two dates, inclusive.
+ *
+ * `sessions` are the sessions that count: ones somebody attended (a session
+ * opened by mistake, with nobody in it, never counts against anyone), as
+ * `{ id, held_on, points }`. `attended` is the set of session ids this
+ * participant attended.
+ */
+export function tally(sessions, attended, from, to) {
+  const result = { held: 0, attended: 0, available: 0, earned: 0 };
+  for (const session of sessions) {
+    if (session.held_on < from || session.held_on > to) continue;
+    result.held += 1;
+    result.available += session.points;
+    if (attended.has(session.id)) {
+      result.attended += 1;
+      result.earned += session.points;
     }
   }
+  return result;
+}
+
+/** Sessions were held and the participant came to none of them. */
+export const attendedNothing = (t) => t.held > 0 && t.attended === 0;
+
+/** Enough of the points on offer earned. With nothing on offer, nothing is met. */
+export function phaseMet(t, percent) {
+  return t.available > 0 && t.earned * 100 >= t.available * percent;
+}
+
+/**
+ * Where a participant stands at their level.
+ *
+ * Time at a level runs in phases of `phaseWeeks`, the first starting the day
+ * they reached it. A completed phase in which they earned `percent` of the
+ * points on offer (100 = every session of every programme) makes them ready
+ * for the next level. An officer still confirms the move, because it changes
+ * pay; moving them starts the phases again.
+ */
+export function levelProgress({ level, since, today, phaseWeeks, percent, sessions, attended }) {
+  const length = phaseWeeks * 7;
+  const number = Math.floor(Math.max(0, dayNumber(today) - dayNumber(since)) / length) + 1;
+  const phaseAt = (n) => {
+    const start = addDays(since, (n - 1) * length);
+    return { number: n, start, end: addDays(start, length - 1) };
+  };
+  const completed = [];
+  for (let n = 1; n < number; n += 1) {
+    const phase = phaseAt(n);
+    const t = tally(sessions, attended, phase.start, phase.end);
+    completed.push({ ...phase, ...t, met: phaseMet(t, percent) });
+  }
+  const current = phaseAt(number);
+  const sofar = tally(sessions, attended, current.start, today);
+  const next = nextLevel(level);
+  const met = completed.find((phase) => phase.met) ?? null;
   return {
-    latest_value: latestValue,
-    latest_on: counts ? latest.assessed_on : null,
-    met,
-    progress,
+    phase: { ...current, ...sofar, on_track: sofar.held === 0 || phaseMet(sofar, percent) },
+    completed_phases: completed,
+    ready_level: next && met ? next : null,
   };
 }
 
-/**
- * The highest level a participant has earned through their goals, if it is
- * above the level they hold: there are open goals toward it, and every open
- * goal toward it or any level in between is met. Goals toward a level the
- * participant already holds are ignored.
- *
- * `goals` are open goals that already carry `met` (see goalProgress).
- */
-export function readyLevel(currentLevel, goals) {
-  const current = levelRank(currentLevel);
-  const open = goals.filter((goal) => goal.status === 'open' && levelRank(goal.target_level) > current);
-  let ready = null;
-  for (const level of PUBLIC_HEALTH_TIERS) {
-    const rank = levelRank(level);
-    if (rank <= current) continue;
-    const upTo = open.filter((goal) => levelRank(goal.target_level) <= rank);
-    if (!upTo.some((goal) => goal.target_level === level)) continue;
-    if (upTo.every((goal) => goal.met)) ready = level;
-    else break;
-  }
-  return ready;
+// ===== Pay =====
+
+/** The 14 days before a pay date: attendance in them decides who is paid by default. */
+export function payWindow(paidDate) {
+  return { from: addDays(paidDate, -14), to: addDays(paidDate, -1) };
 }
 
-/** BMI to one decimal place, from weight in kg and height in cm. */
-export function calculateBmi(weightKg, heightCm) {
-  const weight = toNumber(weightKg);
-  const height = toNumber(heightCm);
-  if (!weight || !height || weight <= 0 || height <= 0) return null;
-  const metres = height / 100;
-  return Math.round((weight / (metres * metres)) * 10) / 10;
+/**
+ * Whether a pay run includes a participant unless the officer says
+ * otherwise: never at LV0, and not when sessions were held in the pay window
+ * and they came to none.
+ */
+export function paidByDefault(level, t) {
+  return level !== 'LV0' && !attendedNothing(t);
 }
 
 /**

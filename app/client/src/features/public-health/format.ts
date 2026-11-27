@@ -102,10 +102,9 @@ export function departmentText(d: { department_code: string; division_code?: str
   return d.name ? `${unit} · ${d.name}` : unit;
 }
 
-export const PORTAL_TEXT: Record<'ready' | 'pending' | 'none', string> = {
-  ready: 'Can sign in',
-  pending: 'Account not activated',
-  none: 'No employee account',
+export const PORTAL_TEXT: Record<'temporary' | 'active', string> = {
+  temporary: 'Temporary password issued',
+  active: 'Signed in with own password',
 };
 
 /** Where participants sign in to see their own record. */

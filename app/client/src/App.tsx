@@ -18,7 +18,8 @@ const AbaWorkflow = lazy(() => import('./pages/AbaWorkflow').then((m) => ({ defa
 const Tools = lazy(() => import('./pages/Tools').then((m) => ({ default: m.Tools })));
 const ForexTTApp = lazy(() => import('./pages/ForexTTApp').then((m) => ({ default: m.ForexTTApp })));
 const PublicHealthApp = lazy(() => import('./pages/PublicHealthApp').then((m) => ({ default: m.PublicHealthApp })));
-const MyFitForDuty = lazy(() => import('./pages/MyFitForDuty').then((m) => ({ default: m.MyFitForDuty })));
+// Participants sign in to their own portal, apart from staff accounts.
+const ParticipantPortal = lazy(() => import('./pages/ParticipantPortal').then((m) => ({ default: m.ParticipantPortal })));
 const Banking = lazy(() => import('./pages/Banking').then((m) => ({ default: m.Banking })));
 const Payroll = lazy(() => import('./pages/Payroll').then((m) => ({ default: m.Payroll })));
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
@@ -52,7 +53,6 @@ function AuthedRoutes() {
         <Route path="tools/*" element={<Tools />} />
         <Route path="forex-tt/*" element={<ForexTTApp />} />
         <Route path="fit-for-duty/*" element={<PublicHealthApp />} />
-        <Route path="my-fit-for-duty" element={<MyFitForDuty />} />
         <Route path="leave/*" element={<LeaveApp />} />
         <Route path="policies/*" element={<PoliciesApp />} />
         <Route path="admin/*" element={<Admin />} />
@@ -142,6 +142,10 @@ function AppContent() {
     />
   );
 
+  // The participant portal has its own sign-in, whoever is signed in to the staff portal.
+  if (window.location.pathname === '/my-fit-for-duty') {
+    return <Suspense fallback={null}><ParticipantPortal /></Suspense>;
+  }
   if(signupToken) return <SignupVerification token={signupToken} onDone={()=>setSignupToken(null)} />;
   if(activationToken) return <EmployeeActivation token={activationToken} onDone={()=>{setActivationToken(null);if(isAuthenticated)logout();}} />;
 

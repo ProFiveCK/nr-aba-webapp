@@ -77,16 +77,12 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
             att.last_attended_on,
             COALESCE(att.n, 0) AS sessions_attended_total,
             dp.department_code, dp.division_code, dp.name AS department_name,
-            he.display_name AS employee_name,
-            CASE WHEN p.employee_id IS NULL THEN NULL
-                 WHEN acct.status = 'active' AND acct.onboarding_state = 'ready' AND he.status = 'active' THEN 'ready'
-                 WHEN acct.id IS NOT NULL THEN 'pending'
-                 ELSE 'none' END AS portal,
+            CASE WHEN pl.participant_id IS NULL THEN NULL WHEN pl.must_change THEN 'temporary' ELSE 'active' END AS portal,
+            (pl.last_login_at AT TIME ZONE 'Pacific/Nauru')::date AS portal_last_login_at,
             ${TODAY_SQL} AS today
        FROM public_health_participants p
        LEFT JOIN department_profiles dp ON dp.id = p.department_profile_id
-       LEFT JOIN hr_employees he ON he.id = p.employee_id
-       LEFT JOIN reviewers acct ON acct.id = he.reviewer_id
+       LEFT JOIN public_health_portal_logins pl ON pl.participant_id = p.id
        LEFT JOIN LATERAL (
          SELECT level, effective_from
            FROM public_health_participant_levels
@@ -141,7 +137,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     };
     if (manager) summary.bank_account = bankAccount;
     else {
-      for (const key of ['bank_bsb', 'bank_account_name', 'employee_id', 'employee_name', 'portal']) delete summary[key];
+      for (const key of ['bank_bsb', 'bank_account_name', 'portal', 'portal_last_login_at']) delete summary[key];
     }
     return summary;
   });
@@ -189,19 +185,13 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
 }
 
 /**
- * What a participant sees of their own record when they sign in: where they
+ * What a participant sees of their own record in the portal: where they
  * stand, their card, what they attended and their level history. Bank details
  * are masked, and the staff who recorded things are not named.
  */
-export async function loadOwnRecord(db, reviewerId) {
-  const { rows: [link] } = await db.query(
-    `SELECT p.id FROM public_health_participants p
-       JOIN hr_employees e ON e.id = p.employee_id
-      WHERE e.reviewer_id = $1 AND p.status = 'active'`,
-    [reviewerId]
-  );
-  if (!link) return null;
-  const record = await loadParticipantRecord(db, link.id, { permissions: { [PERMISSIONS.PUBLIC_HEALTH_MANAGE]: true } });
+export async function loadOwnRecord(db, participantId) {
+  const record = await loadParticipantRecord(db, participantId, { permissions: { [PERMISSIONS.PUBLIC_HEALTH_MANAGE]: true } });
+  if (!record || record.status !== 'active') return null;
   const account = String(record.bank_account || '').replace(/\D/g, '');
   return {
     id: record.id,

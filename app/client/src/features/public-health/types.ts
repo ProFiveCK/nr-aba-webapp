@@ -104,11 +104,9 @@ export interface PublicHealthParticipant {
   /** From Administration > Department Heads. */
   department_profile_id?: string | null;
   department_label: string | null;
-  /** The employee record they sign in with (officers only). */
-  employee_id?: string | null;
-  employee_name?: string | null;
-  /** Whether that employee account can sign in yet. */
-  portal?: 'ready' | 'pending' | 'none' | null;
+  /** Portal sign-in (officers only): none yet, a temporary password not yet replaced, or their own. */
+  portal?: 'temporary' | 'active' | null;
+  portal_last_login_at?: string | null;
   /** Held in the card's QR code: FFD-K7QM-2XPA. */
   card: string | null;
   card_issued_on?: string | null;
@@ -234,17 +232,10 @@ export interface DepartmentProfile {
   name: string | null;
 }
 
-/** An employee record an officer can link a participant to. */
-export interface PublicHealthEmployeeMatch {
-  id: string;
-  display_name: string;
-  email: string | null;
-  payroll_id: string | null;
-  department_label: string | null;
-  department_profile_id: string | null;
-  /** The participant already linked to this employee, if any. */
-  linked_participant: string | null;
-  portal: 'ready' | 'pending' | 'none';
+/** A temporary portal password, shown to the officer once. */
+export interface PublicHealthPortalIssue {
+  participant_code: string;
+  temporary_password: string;
 }
 
 /** What a participant sees of their own record. */

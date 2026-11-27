@@ -67,7 +67,8 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     ({ purgeHealthAudit } = await import('../db.js'));
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
-    app = await startApp({ '/api/public-health': router });
+    const { default: portalRouter } = await import('./fit-for-duty-portal.js');
+    app = await startApp({ '/api/public-health': router, '/api/fit-for-duty-portal': portalRouter });
     officer = await createAccount(pool, 'ffd-officer@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
     staff = await createAccount(pool, 'ffd-staff@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'] });
     officerCall = as(officer);
@@ -412,21 +413,20 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
 
   describe('IDs, departments and the participant portal', () => {
     let department;
-    const employees = [];
 
-    /** An employee record with an employee-only login that has been activated. */
-    async function employee(name, { payroll = null, departmentCode = null } = {}) {
-      const login = await createAccount(pool, `${name.toLowerCase().replace(/\W+/g, '.')}@employee.test`, { role: 'user' });
-      await pool.query("UPDATE reviewers SET account_type = 'employee', onboarding_state = 'ready', department_code = NULL WHERE id = $1", [login.reviewer.id]);
-      const { rows: [row] } = await pool.query(
-        "INSERT INTO hr_employees (display_name, reviewer_id, email, department_code, division_code) VALUES ($1, $2, $3, $4, '00') RETURNING *",
-        [name, login.reviewer.id, login.reviewer.email, departmentCode]
-      );
-      if (payroll) {
-        await pool.query("INSERT INTO hr_employee_external_ids (employee_id, source, external_id, reason) VALUES ($1, 'techone_payroll', $2, 'test')", [row.id, payroll]);
-      }
-      employees.push(row);
-      return { ...row, login, call: as(login) };
+    /** A call to the participant portal, signed in with `cookie` when given. */
+    const portal = (method, path, body, cookie) =>
+      app.call(method, `/api/fit-for-duty-portal${path}`, { body, headers: cookie ? { cookie } : {} });
+    const signIn = async (id, password) => {
+      const res = await portal('POST', '/login', { participant_id: id, password });
+      return { ...res, cookie: (res.headers.get('set-cookie') || '').split(';')[0] };
+    };
+    /** Issues a temporary password and swaps it for the participant's own. */
+    async function readyPortal(participant, own = 'my own password 1') {
+      const issued = (await officerCall('POST', `/participants/${participant.id}/sign-in`)).json;
+      const first = await signIn(participant.participant_code, issued.temporary_password);
+      await portal('POST', '/password', { current_password: issued.temporary_password, new_password: own }, first.cookie);
+      return { own, cookie: first.cookie };
     }
 
     before(async () => {
@@ -436,11 +436,6 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     });
     after(async () => {
       await pool.query('DELETE FROM public_health_participants');
-      for (const e of employees) {
-        await pool.query('DELETE FROM hr_employee_external_ids WHERE employee_id = $1', [e.id]);
-        await pool.query('DELETE FROM hr_employees WHERE id = $1', [e.id]);
-        await pool.query('DELETE FROM reviewers WHERE id = $1', [e.reviewer_id]);
-      }
       await pool.query('DELETE FROM department_profiles WHERE id = $1', [department.id]);
     });
 
@@ -465,52 +460,79 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
       assert.equal(row.department_label, '77 · Test Department');
     });
 
-    test('the officer links a participant to their employee record; staff cannot search employees', async () => {
-      const mere = await employee('Mere Employee', { payroll: 'PAY-7701', departmentCode: '77' });
-      assert.equal((await staffCall('GET', '/employees?q=Mere')).status, 403);
-      const found = (await officerCall('GET', '/employees?q=PAY-7701')).json;
-      assert.deepEqual(found.map((e) => [e.display_name, e.payroll_id, e.portal, e.department_label]), [['Mere Employee', 'PAY-7701', 'ready', '77 · Test Department']]);
+    test('a participant signs in with a temporary password and must choose their own before seeing anything', async () => {
+      const p = await addParticipant({ full_name: 'Portal Person', bank_account: '123456789', department_profile_id: department.id });
+      assert.equal(p.portal, null);
+      assert.equal((await staffCall('POST', `/participants/${p.id}/sign-in`)).status, 403);
+      const issued = await officerCall('POST', `/participants/${p.id}/sign-in`);
+      assert.equal(issued.status, 200);
+      assert.equal(issued.json.participant_code, p.participant_code);
+      assert.match(issued.json.temporary_password, /^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
+      assert.ok(await lastAudit(pool, 'public_health.portal.issued', p.id));
+      assert.equal((await summaryOf(p.id)).portal, 'temporary');
+      assert.equal('portal' in (await summaryOf(p.id, staffCall)), false, 'staff do not see sign-in details');
 
-      const p = await addParticipant({ full_name: 'Mere Employee', employee_id: mere.id });
-      assert.deepEqual([p.portal, p.employee_name, p.department_label], ['ready', 'Mere Employee', '77 · Test Department'], 'the department follows the employee');
-      assert.equal((await officerCall('GET', '/employees?q=Mere')).json[0].linked_participant, p.participant_code);
-      const twice = await officerCall('POST', '/participants', { full_name: 'Someone Else', employee_id: mere.id });
-      assert.equal(twice.status, 409);
-      const seen = await summaryOf(p.id, staffCall);
-      for (const key of ['employee_id', 'employee_name', 'portal']) assert.equal(key in seen, false, key);
-    });
+      assert.equal((await signIn(p.participant_code, 'not the password')).status, 401);
+      const typed = issued.json.temporary_password.toLowerCase().replace(/-/g, '');
+      const first = await signIn(`ffd ${p.participant_no}`, typed);
+      assert.equal(first.status, 200, JSON.stringify(first.json));
+      assert.deepEqual(first.json, { must_change_password: true });
+      assert.match(first.cookie, /^ffd_portal=[a-f0-9]{64}$/);
 
-    test('a linked participant signs in with their employee account and sees only their own record', async () => {
-      const ana = await employee('Ana Employee');
-      const p = await addParticipant({ full_name: 'Ana Employee', employee_id: ana.id, bank_account: '123456789' });
+      const blocked = await portal('GET', '/me', null, first.cookie);
+      assert.deepEqual([blocked.status, blocked.json.code], [403, 'PASSWORD_CHANGE_REQUIRED']);
+      const temp = issued.json.temporary_password;
+      assert.equal((await portal('POST', '/password', { current_password: temp, new_password: 'short' }, first.cookie)).status, 422);
+      assert.equal((await portal('POST', '/password', { current_password: 'wrong wrong wrong', new_password: 'my own password 1' }, first.cookie)).status, 400);
+      assert.equal((await portal('POST', '/password', { current_password: temp, new_password: temp }, first.cookie)).status, 400);
+      assert.equal((await portal('POST', '/password', { current_password: temp, new_password: 'my own password 1' }, first.cookie)).status, 204);
+      assert.ok(await lastAudit(pool, 'public_health.portal.password_changed', p.id));
+
       const session = await openSession((await addProgramme()).id);
       await scan(session.id, p.card);
-
-      const me = await ana.call('GET', '/me');
+      const me = await portal('GET', '/me', null, first.cookie);
       assert.equal(me.status, 200, JSON.stringify(me.json));
-      assert.deepEqual([me.json.full_name, me.json.participant_code, me.json.card, me.json.phase.attended], ['Ana Employee', p.participant_code, p.card, 1]);
+      assert.deepEqual([me.json.full_name, me.json.participant_code, me.json.card, me.json.department_label, me.json.phase.attended],
+        ['Portal Person', p.participant_code, p.card, '77 · Test Department', 1]);
       assert.equal(me.json.bank_account_masked, '••••789');
-      for (const key of ['bank_account', 'bank_account_name', 'employee_id', 'external_ref', 'date_of_birth']) assert.equal(key in me.json, false, key);
+      for (const key of ['bank_account', 'bank_account_name', 'external_ref', 'date_of_birth', 'portal']) assert.equal(key in me.json, false, key);
       assert.deepEqual(Object.keys(me.json.attendance[0]).sort(), ['held_on', 'points', 'programme']);
+      assert.equal((await summaryOf(p.id)).portal, 'active');
 
-      // Everything else in Fit for Duty stays closed to an employee login.
-      assert.equal((await ana.call('GET', '/participants')).status, 403);
-      assert.equal((await ana.call('GET', `/participants/${p.id}`)).status, 403);
-      assert.equal((await ana.call('GET', '/programmes')).status, 403);
-
-      // Unlinked accounts, and participants made inactive, have no record to see.
-      assert.equal((await staffCall('GET', '/me')).status, 403);
-      await officerCall('DELETE', `/participants/${p.id}`);
-      assert.equal((await ana.call('GET', '/me')).status, 403);
+      assert.equal((await signIn(p.participant_code, temp)).status, 401, 'the temporary password is gone');
+      assert.equal((await signIn(p.participant_code, 'my own password 1')).status, 200);
     });
 
-    test('an employee account still waiting to be activated shows as such', async () => {
-      const ben = await employee('Ben Pending');
-      await pool.query("UPDATE reviewers SET onboarding_state = 'pending' WHERE id = $1", [ben.reviewer_id]);
-      const p = await addParticipant({ full_name: 'Ben Pending', employee_id: ben.id });
-      assert.equal(p.portal, 'pending');
-      const unlinked = await officerCall('PATCH', `/participants/${p.id}`, { employee_id: null });
-      assert.equal(unlinked.json.portal, null);
+    test('five wrong passwords lock the sign-in; the officer\'s reset clears it and signs everyone out', async () => {
+      const p = await addParticipant({ full_name: 'Locked Out' });
+      const { own, cookie } = await readyPortal(p);
+      for (let i = 0; i < 5; i += 1) assert.equal((await signIn(p.participant_code, 'guess guess guess')).status, 401);
+      assert.equal((await signIn(p.participant_code, own)).status, 429, 'even the right password waits out the lock');
+
+      const reset = await officerCall('POST', `/participants/${p.id}/sign-in`);
+      assert.ok(await lastAudit(pool, 'public_health.portal.reset', p.id));
+      assert.equal((await portal('GET', '/me', null, cookie)).status, 401, 'the old session ended');
+      assert.equal((await signIn(p.participant_code, own)).status, 401, 'the old password no longer works');
+      assert.equal((await signIn(p.participant_code, reset.json.temporary_password)).status, 200);
+    });
+
+    test('a portal session opens nothing else, ends at sign-out, and stops when the participant is deactivated', async () => {
+      const p = await addParticipant({ full_name: 'Only Mine' });
+      const { own, cookie } = await readyPortal(p);
+      const unknown = await signIn('FFD-999999', own);
+      assert.deepEqual([unknown.status, unknown.json.message], [401, 'Participant ID or password is incorrect.']);
+      assert.equal((await app.call('GET', '/api/public-health/participants', { headers: { cookie } })).status, 401);
+      assert.equal((await portal('GET', '/me')).status, 401, 'no cookie, no record');
+
+      const other = await signIn(p.participant_code, own);
+      assert.equal((await portal('POST', '/logout', null, other.cookie)).status, 204);
+      assert.equal((await portal('GET', '/me', null, other.cookie)).status, 401);
+      assert.equal((await portal('GET', '/me', null, cookie)).status, 200, 'signing out on one device leaves the other');
+
+      await officerCall('DELETE', `/participants/${p.id}`);
+      assert.equal((await portal('GET', '/me', null, cookie)).status, 401);
+      assert.equal((await signIn(p.participant_code, own)).status, 401);
+      assert.equal((await officerCall('POST', `/participants/${p.id}/sign-in`)).status, 400);
     });
   });
 });

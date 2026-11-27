@@ -45,6 +45,12 @@ export function participantCode(number) {
   return number ? `FFD-${String(number).padStart(4, '0')}` : null;
 }
 
+/** The number in a participant ID however it was typed (FFD-0012, ffd12, 0012), or null. */
+export function readParticipantNumber(text) {
+  const match = /^(?:FFD)?[\s-]*(\d{1,9})$/i.exec(String(text ?? '').trim());
+  return match ? Number(match[1]) || null : null;
+}
+
 /**
  * A department from Administration > Department Heads, as shown and printed:
  * "21 · Finance", with the division when it is not the head office ("21-03").
@@ -80,6 +86,20 @@ export function readCardCode(text) {
   let code = String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length === 11 && code.startsWith('FFD')) code = code.slice(3);
   return CARD_CODE.test(code) ? code : null;
+}
+
+// ===== Portal sign-in =====
+
+/** A temporary portal password, printed for the participant: K7QM-2XPA-9RTD. */
+export function newTemporaryPassword() {
+  const code = Array.from({ length: 12 }, () => CARD_ALPHABET[randomInt(CARD_ALPHABET.length)]).join('');
+  return `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}`;
+}
+
+/** A temporary password as typed, in lower case or without dashes, put back in its printed form. */
+export function normaliseTemporaryPassword(text) {
+  const code = String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return code.length === 12 ? `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}` : String(text ?? '');
 }
 
 // ===== Attendance =====

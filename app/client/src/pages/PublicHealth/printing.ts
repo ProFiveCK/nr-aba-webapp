@@ -131,3 +131,19 @@ export function printProgressReport(rows: PublicHealthParticipant[], programmes:
     + `<h2>Participants</h2><table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Level</th><th>Phase</th><th class="num">This phase</th><th>Last attended</th><th></th></tr></thead><tbody>${people}</tbody></table>`;
   printReport('Fit for Duty progress', body, undefined, STYLES + LANDSCAPE);
 }
+
+/** The slip an officer hands a participant with their first portal password. */
+export function printSignInSlip(p: Pick<PublicHealthParticipant, 'full_name' | 'participant_code'>, temporaryPassword: string, link: string) {
+  const body = `<div class="slip"><h1>Fit for Duty portal</h1><p>${e(p.full_name)}</p>`
+    + `<dl><dt>Sign in at</dt><dd>${e(link)}</dd><dt>Participant ID</dt><dd class="code">${e(p.participant_code)}</dd>`
+    + `<dt>Temporary password</dt><dd class="code">${e(temporaryPassword)}</dd></dl>`
+    + '<p class="muted">You will choose your own password when you first sign in.</p></div>';
+  printReport('Fit for Duty portal sign-in', body, undefined, `
+    @page { size: A4 portrait; margin: 14mm; }
+    .slip { width: 110mm; border: 1px dashed #9ca3af; border-radius: 3mm; padding: 6mm; }
+    .slip h1 { font-size: 15pt; }
+    .slip dl { margin: 4mm 0; } .slip dt { color: #6b7280; font-size: 8.5pt; text-transform: uppercase; letter-spacing: .05em; margin-top: 3mm; }
+    .slip dd { margin: 0; font-size: 11pt; } .slip .code { font: 700 15pt ui-monospace, monospace; }
+    .muted { color: #6b7280; font-size: 9pt; }
+  `);
+}

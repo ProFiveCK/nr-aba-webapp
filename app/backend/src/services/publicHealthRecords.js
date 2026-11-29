@@ -137,7 +137,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     };
     if (manager) summary.bank_account = bankAccount;
     else {
-      for (const key of ['bank_bsb', 'bank_account_name', 'portal', 'portal_last_login_at']) delete summary[key];
+      for (const key of ['bank_bsb', 'bank_account_name', 'email', 'portal', 'portal_last_login_at']) delete summary[key];
     }
     return summary;
   });
@@ -200,7 +200,7 @@ export async function loadOwnRecord(db, participantId) {
     department_label: record.department_label,
     village: record.village,
     phone: record.phone,
-    emergency_contact: record.emergency_contact,
+    emergency_contact: [record.emergency_contact_name, record.emergency_contact_phone].filter(Boolean).join(' · ') || record.emergency_contact,
     enrolled_on: record.enrolled_on,
     card: record.card,
     current_level: record.current_level,

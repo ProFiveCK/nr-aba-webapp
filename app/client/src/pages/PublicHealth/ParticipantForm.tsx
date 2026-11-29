@@ -11,7 +11,8 @@ import type {
 } from '../../features/public-health/types';
 
 const FIELDS = [
-  'full_name', 'date_of_birth', 'sex', 'phone', 'village', 'department_profile_id', 'emergency_contact',
+  'full_name', 'date_of_birth', 'sex', 'phone', 'email', 'job_title', 'village', 'department_profile_id',
+  'emergency_contact', 'emergency_contact_name', 'emergency_contact_phone',
   'enrolled_on', 'consent_on', 'external_ref',
   'bank_bsb', 'bank_account', 'bank_account_name',
 ] as const;
@@ -109,9 +110,27 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
               </select>
             </Field>
           </div>
-          <Field label="Emergency contact">
-            <input {...text('emergency_contact')} placeholder="e.g. John Doe (husband) 557 9876" />
-          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Email address">
+              <input {...text('email')} type="email" maxLength={254} />
+            </Field>
+            <Field label="Job title / position">
+              <input {...text('job_title')} maxLength={120} />
+            </Field>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Emergency contact name">
+              <input {...text('emergency_contact_name')} maxLength={120} />
+            </Field>
+            <Field label="Emergency contact phone">
+              <input {...text('emergency_contact_phone')} inputMode="tel" maxLength={40} />
+            </Field>
+          </div>
+          {participant?.emergency_contact && (
+            <Field label="Original emergency contact entry">
+              <input {...text('emergency_contact')} maxLength={200} />
+            </Field>
+          )}
         </FieldSet>
 
         <FieldSet title="Programme">

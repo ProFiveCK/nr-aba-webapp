@@ -1,6 +1,6 @@
 import express from 'express';
 import { body, param } from '../middleware/validation.js';
-import { handleValidation } from '../middleware/validation.js';
+import { handleValidation, validationResult } from '../middleware/validation.js';
 import { pool } from '../db.js';
 import { withTransaction } from '../lib/transaction.js';
 import { requirePermission } from '../services/authService.js';
@@ -26,29 +26,36 @@ const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PU
 const PARTICIPANT_FIELDS = [
   'full_name', 'bank_bsb', 'bank_account_name', 'village', 'external_ref',
   'date_of_birth', 'sex', 'phone', 'workplace', 'emergency_contact', 'enrolled_on', 'consent_on',
-  'department_profile_id',
+  'department_profile_id', 'email', 'job_title', 'emergency_contact_name', 'emergency_contact_phone',
 ];
 const DATE_FIELDS = new Set(['date_of_birth', 'enrolled_on', 'consent_on']);
 
-const participantValidators = (creating) => [
-  creating
-    ? body('full_name').isString().trim().notEmpty().withMessage('Enter the participant\'s full name.')
-    : body('full_name').optional().isString().trim().notEmpty().withMessage('The full name cannot be blank.'),
-  body('bank_bsb').optional({ nullable: true, checkFalsy: true }).matches(/^\d{3}-?\d{3}$/).withMessage('The BSB must be 6 digits, as 000-000.'),
-  body('bank_account').optional({ nullable: true }).isString(),
-  body('bank_account_name').optional({ nullable: true }).isString().isLength({ max: 120 }),
-  body('village').optional({ nullable: true }).isString().isLength({ max: 120 }),
-  body('external_ref').optional({ nullable: true }).isString().isLength({ max: 60 }),
-  body('date_of_birth').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The date of birth must be a date.'),
-  body('sex').optional({ nullable: true, checkFalsy: true }).isIn(['female', 'male']).withMessage('Sex must be female or male.'),
-  body('phone').optional({ nullable: true }).isString().isLength({ max: 40 }),
-  body('workplace').optional({ nullable: true }).isString().isLength({ max: 120 }),
-  body('emergency_contact').optional({ nullable: true }).isString().isLength({ max: 200 }),
-  body('enrolled_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The enrolment date must be a date.'),
-  body('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
-  body('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
-  body('department_profile_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose a department from the list.'),
-];
+const participantValidators = (creating, prefix = '') => {
+  const field = (key) => body(prefix + key);
+  return [
+    creating
+      ? field('full_name').isString().bail().trim().notEmpty().withMessage('Enter the participant\'s full name.')
+      : field('full_name').optional().isString().bail().trim().notEmpty().withMessage('The full name cannot be blank.'),
+    field('bank_bsb').optional({ nullable: true, checkFalsy: true }).matches(/^\d{3}-?\d{3}$/).withMessage('The BSB must be 6 digits, as 000-000.'),
+    field('bank_account').optional({ nullable: true }).isString(),
+    field('bank_account_name').optional({ nullable: true }).isString().isLength({ max: 120 }),
+    field('village').optional({ nullable: true }).isString().isLength({ max: 120 }),
+    field('external_ref').optional({ nullable: true }).isString().isLength({ max: 60 }),
+    field('date_of_birth').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The date of birth must be a date.'),
+    field('sex').optional({ nullable: true, checkFalsy: true }).isIn(['female', 'male']).withMessage('Sex must be female or male.'),
+    field('phone').optional({ nullable: true }).isString().isLength({ max: 40 }),
+    field('email').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 254 }).isEmail(),
+    field('job_title').optional({ nullable: true }).isString().isLength({ max: 120 }),
+    field('emergency_contact_name').optional({ nullable: true }).isString().isLength({ max: 120 }),
+    field('emergency_contact_phone').optional({ nullable: true }).isString().isLength({ max: 40 }),
+    field('workplace').optional({ nullable: true }).isString().isLength({ max: 120 }),
+    field('emergency_contact').optional({ nullable: true }).isString().isLength({ max: 200 }),
+    field('enrolled_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The enrolment date must be a date.'),
+    field('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
+    field('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
+    field('department_profile_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose a department from the list.'),
+  ];
+};
 
 /** The fields `source` carries, trimmed, with blanks stored as null and BSBs as 000-000. */
 function participantFields(source, fields = PARTICIPANT_FIELDS) {
@@ -356,6 +363,116 @@ router.post(
       console.error('Failed to import public health participants', err);
       res.status(500).json({ message: 'Failed to import participants.' });
     }
+  }
+);
+
+// Excel identity checks also catch records registered before an external reference
+// was available. A name with no existing DOB needs an officer to check it.
+function excelImportName(value) {
+  return (value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).sort().join(' ');
+}
+
+router.post(
+  '/participants/excel-import',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  body('participants').isArray({ min: 1, max: 300 }).withMessage('Choose between 1 and 300 participants.'),
+  (req, res, next) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ message: errors.array()[0].msg });
+    next();
+  },
+  [
+    body('participants.*').isObject(),
+    ...participantValidators(true, 'participants.*.'),
+    body('participants.*.row').isInt({ min: 2, max: 1048576 }).toInt(),
+    body('participants.*.full_name').isLength({ max: 200 }),
+    body('participants.*.date_of_birth').isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
+    body('participants.*.enrolled_on').isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
+    body('participants.*.consent_on').optional({ nullable: true }).isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
+    body('participants.*.department_profile_id').isString().bail().isUUID(),
+    body('participants.*.bank_account').optional({ nullable: true }).isString().matches(/^\d{5,9}$/),
+    body('participants.*.level').optional({ nullable: true }).isString().bail().isIn(PUBLIC_HEALTH_TIERS),
+    body('participants.*.status').optional().isString(),
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      const { path } = errors.array()[0];
+      const [, index, field] = /^participants\[(\d+)\](?:\.(.*))?$/.exec(path) || [];
+      const row = req.body.participants[Number(index)]?.row;
+      const label = field?.replaceAll('_', ' ') || 'participant';
+      return res.status(422).json({ message: Number.isInteger(row) ? `Row ${row}: invalid ${label}.` : `Invalid ${label}.` });
+    }
+
+    const items = req.body.participants;
+    const { rows: [{ today }] } = await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today");
+    for (const item of items) {
+      if (!excelImportName(item.full_name) || item.date_of_birth > item.enrolled_on || item.enrolled_on > today
+        || (item.consent_on && (item.consent_on > today || item.consent_on < item.date_of_birth))) {
+        throw new ServiceError(422, `Row ${item.row}: check the name and registration dates.`);
+      }
+      if (item.status === 'active' && (!item.level || !item.consent_on)) {
+        throw new ServiceError(422, `Row ${item.row}: a starting level and signed consent date are required to activate.`);
+      }
+      if (Boolean(item.bank_bsb) !== Boolean(item.bank_account)) {
+        throw new ServiceError(422, `Row ${item.row}: enter both the BSB and account number.`);
+      }
+    }
+
+    const result = await withTransaction(pool, async (client) => {
+      // Wait for existing participant writes and serialize the identity check
+      // with other workbook imports.
+      await client.query('LOCK TABLE public_health_participants IN SHARE ROW EXCLUSIVE MODE');
+      const { rows: existing } = await client.query('SELECT full_name, date_of_birth FROM public_health_participants');
+      const identities = new Map();
+      for (const person of existing) {
+        const name = excelImportName(person.full_name);
+        if (!identities.has(name)) identities.set(name, new Set());
+        identities.get(name).add(person.date_of_birth);
+      }
+      const { rows: departments } = await client.query('SELECT id FROM department_profiles WHERE id = ANY($1::uuid[])',
+        [items.map((item) => item.department_profile_id)]);
+      const departmentIds = new Set(departments.map(({ id }) => id));
+      let created = 0;
+      let inactive = 0;
+      const skippedRows = [];
+      for (const item of items) {
+        const name = excelImportName(item.full_name);
+        const dates = identities.get(name) || new Set();
+        if (dates.has(null) || dates.has(item.date_of_birth)) {
+          skippedRows.push(item.row);
+          continue;
+        }
+        if (!departmentIds.has(item.department_profile_id)) {
+          throw new ServiceError(422, `Row ${item.row}: choose a department from the list.`);
+        }
+        const status = item.status || 'inactive';
+        const { external_ref: _reference, ...fields } = participantFields(item);
+        const added = await insertParticipant(client, {
+          ...fields, status, bank_account_enc: encryptSecret(item.bank_account || null), created_by: req.user.id,
+        });
+        await client.query(
+          `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
+           VALUES ($1, $2, 'import', $3)`,
+          [added.id, item.level || 'LV0', req.user.id]
+        );
+        dates.add(item.date_of_birth);
+        identities.set(name, dates);
+        created += 1;
+        if (status === 'inactive') inactive += 1;
+      }
+
+      if (created) await recordAudit({
+        client,
+        actor: req.user,
+        action: 'public_health.participants.imported',
+        entityType: 'public_health_participant',
+        metadata: { source: 'excel', created, inactive, skipped: skippedRows.length },
+      });
+      return { created, inactive, skippedRows };
+    });
+
+    res.status(201).json(result);
   }
 );
 

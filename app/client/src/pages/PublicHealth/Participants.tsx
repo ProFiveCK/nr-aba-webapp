@@ -14,6 +14,7 @@ import { LEVELS, attendedText, formatBsbInput, matchesSearch, money, useFitForDu
 import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
+import { ParticipantImport } from './ParticipantImport';
 import { LevelForm } from './LevelForm';
 import { printCards } from './printing';
 import type { PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
@@ -61,6 +62,7 @@ export function Participants() {
   const [focus, setFocus] = useState<Focus>('all');
   const { sort, toggle } = useTableSort<SortKey>({ key: 'full_name', direction: 'asc' });
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [levelFor, setLevelFor] = useState<PublicHealthParticipant | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -177,6 +179,7 @@ export function Participants() {
             <button onClick={handlePrint} className="toolbar-button">Print list</button>
             <button onClick={() => printCards(filtered.filter((p) => p.status === 'active'))} className="toolbar-button" disabled={!filtered.some((p) => p.status === 'active')}>Print cards</button>
             {isManager && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
+            {isManager && <button onClick={() => setImporting(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Import Excel</button>}
             {isManager && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Register participant</button>}
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
           </div>
@@ -308,6 +311,15 @@ export function Participants() {
         <Pager {...pages} />
       </section>
 
+      {importing && isManager && (
+        <ParticipantImport participants={participants} onClose={() => setImporting(false)} onImported={(result) => {
+          setImporting(false);
+          if (result.inactive) setStatusFilter(result.inactive === result.created ? 'inactive' : 'all');
+          const skipped = result.skippedRows.length ? ` Possible matches skipped on rows ${result.skippedRows.join(', ')}.` : '';
+          addToast(`Imported ${result.created} participant(s), including ${result.inactive} inactive.${skipped}`, 'success');
+          void load();
+        }} />
+      )}
       {adding && (
         <ParticipantForm
           participant={null}

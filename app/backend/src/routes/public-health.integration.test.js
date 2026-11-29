@@ -15,6 +15,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   let pool;
   let app;
   let manager;
+  let departmentId;
 
   const call = (method, path, body) => app.call(method, `/api/public-health${path}`, { token: manager.token, body });
   const count = async (sql, params = []) => (await pool.query(sql, params)).rows[0].n;
@@ -39,6 +40,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   }
 
   before(async () => {
+    process.env.DATA_ENC_KEY = 'ab'.repeat(32);
     pool = await connectTestDatabase();
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
@@ -47,9 +49,14 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       role: 'public_health',
       capabilities: ['public_health_access', 'public_health_manage'],
     });
+    const { rows: [department] } = await pool.query(
+      "INSERT INTO department_profiles (department_code, division_code, name) VALUES ('98', '98', 'Fit for Duty test') ON CONFLICT (department_code, division_code) DO UPDATE SET name = EXCLUDED.name RETURNING id"
+    );
+    departmentId = department.id;
   });
   after(async () => {
     await reset();
+    if (departmentId) await pool.query('DELETE FROM department_profiles WHERE id = $1', [departmentId]);
     await app?.close();
     await pool?.end();
   });
@@ -80,6 +87,89 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       const res = await call('POST', '/participants/import', { participants: [{ full_name: 'One' }, { full_name: 'Two' }] });
       assert.equal(res.status, 500);
     } finally { await restore(); }
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 0);
+  });
+
+  const excelRow = (fields = {}) => ({
+    row: 3, full_name: 'Alex Example', date_of_birth: '1985-10-16', enrolled_on: '2026-10-27',
+    department_profile_id: departmentId, ...fields,
+  });
+
+  test('Excel applies registration fields and saves an unconfirmed row as inactive at LV0', async () => {
+    const row = excelRow({
+      sex: 'female', village: 'District A', phone: '5550123', email: 'alex@example.test', job_title: 'Programme Officer',
+      emergency_contact: 'Sam Example 5550124', emergency_contact_name: 'Sam Example', emergency_contact_phone: '5550124',
+      bank_bsb: '062-000', bank_account: '00012345', bank_account_name: 'Alex Example',
+      external_ref: 'CLINIC-01', health_notes: 'excluded field', participant_no: 1,
+    });
+    const res = await call('POST', '/participants/excel-import', { participants: [row] });
+    assert.deepEqual([res.status, res.json], [201, { created: 1, inactive: 1, skippedRows: [] }]);
+    const { rows: [record] } = await pool.query(`
+      SELECT p.*, l.level
+        FROM public_health_participants p JOIN public_health_participant_levels l ON p.id = l.participant_id
+       WHERE p.full_name = $1`, [row.full_name]);
+    for (const key of ['date_of_birth', 'enrolled_on', 'department_profile_id', 'sex', 'village', 'phone', 'email', 'job_title',
+      'emergency_contact', 'emergency_contact_name', 'emergency_contact_phone', 'bank_bsb', 'bank_account_name']) {
+      assert.equal(record[key], row[key], key);
+    }
+    assert.equal(record.status, 'inactive');
+    assert.equal(record.level, 'LV0');
+    assert.equal(record.consent_on, null);
+    assert.equal(record.external_ref, null);
+    assert.match(record.card_code, /^[A-Z0-9]{8}$/);
+    assert.match(record.bank_account_enc, /^v1:/);
+    const profile = (await call('GET', '/participants')).json[0];
+    assert.match(profile.participant_code, /^FFD-\d+$/);
+    assert.equal(profile.bank_account, '00012345');
+  });
+
+  test('Excel requires consent and a starting level for activation and validates dates before writing', async () => {
+    const row = excelRow({ status: 'active', level: 'LV2' });
+    const incomplete = await call('POST', '/participants/excel-import', { participants: [row] });
+    assert.equal(incomplete.status, 422);
+    const invalid = await call('POST', '/participants/excel-import', {
+      participants: [row, excelRow({ row: 4, date_of_birth: '1986-02-31' })],
+    });
+    assert.equal(invalid.status, 422);
+    assert.match(invalid.json.message, /Row 4/);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 0);
+    const ready = await call('POST', '/participants/excel-import', {
+      participants: [{ ...row, consent_on: '2026-10-27' }],
+    });
+    assert.deepEqual([ready.status, ready.json], [201, { created: 1, inactive: 0, skippedRows: [] }]);
+    const [profile] = (await call('GET', '/participants')).json;
+    assert.deepEqual([profile.status, profile.current_level, profile.consent_on], ['active', 'LV2', '2026-10-27']);
+  });
+
+  test('Excel skips possible matches and concurrent retries with a blank source reference', async () => {
+    await addParticipant('Existing Person');
+    const participants = [
+      excelRow({ row: 3, full_name: 'Person, Existing' }),
+      excelRow({ row: 4, full_name: 'Alex Example' }),
+    ];
+    const results = await Promise.all([
+      call('POST', '/participants/excel-import', { participants }),
+      call('POST', '/participants/excel-import', { participants }),
+    ]);
+    assert.ok(results.every(({ status }) => status === 201));
+    assert.deepEqual(results.map(({ json }) => json.created).sort(), [0, 1]);
+    assert.ok(results.every(({ json }) => json.skippedRows.includes(3)));
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 2);
+  });
+
+  test('Excel rejects non-manager writes and rolls back the file on a late validation error', async () => {
+    const attendance = await createAccount(pool, 'ph-import-attendance@test', {
+      role: 'public_health',
+      capabilities: ['public_health_access', 'public_health_assess'],
+    });
+    const participants = [excelRow(), excelRow({
+      row: 4, full_name: 'Taylor Example', department_profile_id: '00000000-0000-4000-8000-000000000000',
+    })];
+    const forbidden = await app.call('POST', '/api/public-health/participants/excel-import', { token: attendance.token, body: { participants } });
+    assert.equal(forbidden.status, 403);
+    const bad = await call('POST', '/participants/excel-import', { participants });
+    assert.equal(bad.status, 422);
+    assert.match(bad.json.message, /Row 4/);
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 0);
   });
 

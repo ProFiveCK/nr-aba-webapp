@@ -229,13 +229,14 @@ const modalSizes = { sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-lg', xl: 'max-w-
  * `placement="right"` turns it into a full-height side panel.
  */
 export function Modal({
-    title, description, onClose, children, size = 'md', placement = 'center',
+    title, description, onClose, children, footer, size = 'md', placement = 'center',
     closeDisabled = false, closeOnBackdrop = true, closeLabel = 'Close dialog',
 }: {
     title: ReactNode;
     description?: ReactNode;
     onClose: () => void;
     children: ReactNode;
+    footer?: ReactNode;
     size?: keyof typeof modalSizes;
     placement?: 'center' | 'right';
     closeDisabled?: boolean;
@@ -342,6 +343,7 @@ export function Modal({
                     </button>
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-4">{children}</div>
+                {footer && <div className="shrink-0 border-t border-gray-200 px-6 pb-4 pt-2">{footer}</div>}
             </div>
         </div>
     );

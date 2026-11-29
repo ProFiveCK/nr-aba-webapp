@@ -97,8 +97,12 @@ export interface PublicHealthParticipant {
   date_of_birth?: string | null;
   sex?: 'female' | 'male' | null;
   phone?: string | null;
+  email?: string | null;
+  job_title?: string | null;
   workplace?: string | null;
   emergency_contact?: string | null;
+  emergency_contact_name?: string | null;
+  emergency_contact_phone?: string | null;
   enrolled_on?: string | null;
   consent_on?: string | null;
   /** From Administration > Department Heads. */

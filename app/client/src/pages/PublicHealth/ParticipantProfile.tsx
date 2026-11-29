@@ -239,7 +239,11 @@ export function ParticipantProfile() {
             <dl className="mt-3 space-y-2.5 text-sm">
               <Row label="Date of birth">{record.date_of_birth ? `${formatDate(record.date_of_birth)}${age !== null ? ` (${age})` : ''}` : '—'}</Row>
               <Row label="Phone">{record.phone || '—'}</Row>
-              <Row label="Emergency contact">{record.emergency_contact || '—'}</Row>
+              {isManager && <Row label="Email">{record.email || '—'}</Row>}
+              <Row label="Job title">{record.job_title || '—'}</Row>
+              <Row label="Emergency contact">
+                {[record.emergency_contact_name, record.emergency_contact_phone].filter(Boolean).join(' · ') || record.emergency_contact || '—'}
+              </Row>
               <Row label="Consent signed">{record.consent_on ? formatDate(record.consent_on) : <span className="font-semibold text-amber-700">Not recorded</span>}</Row>
               {record.workplace && <Row label="Workplace">{record.workplace}</Row>}
               {isManager && (

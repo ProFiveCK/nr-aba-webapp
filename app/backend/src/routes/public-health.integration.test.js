@@ -105,6 +105,28 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participant_levels WHERE participant_id = $1', [id]), 1);
   });
 
+  test('manual and CSV registrations start active even if optional details are empty', async () => {
+    const manual = await call('POST', '/participants', { full_name: 'Manual Active' });
+    assert.equal(manual.status, 201);
+    assert.deepEqual([manual.json.status, manual.json.inactive_reason, manual.json.consent_on], ['active', null, null]);
+    assert.equal((await call('POST', '/participants/import', { participants: [{ full_name: 'CSV Active' }] })).status, 201);
+    const imported = (await call('GET', '/participants')).json.find((row) => row.full_name === 'CSV Active');
+    assert.deepEqual([imported.status, imported.inactive_reason], ['active', null]);
+  });
+
+  test('the list and profile distinguish manual deactivation from a missing reason', async () => {
+    const viaDeactivate = await addParticipant('Deactivated Participant');
+    const viaEdit = await addParticipant('Manually Edited Status');
+    const unknown = await addParticipant('Older Inactive Record');
+    assert.equal((await call('DELETE', `/participants/${viaDeactivate}`)).status, 204);
+    assert.equal((await call('PATCH', `/participants/${viaEdit}`, { status: 'inactive' })).status, 200);
+    await pool.query("UPDATE public_health_participants SET status = 'inactive' WHERE id = $1", [unknown]);
+    const list = new Map((await call('GET', '/participants')).json.map((row) => [row.id, row.inactive_reason]));
+    assert.deepEqual([list.get(viaDeactivate), list.get(viaEdit), list.get(unknown)], ['deactivated', 'deactivated', 'not_recorded']);
+    assert.equal((await call('GET', `/participants/${viaDeactivate}`)).json.inactive_reason, 'deactivated');
+    assert.equal((await call('PATCH', `/participants/${viaDeactivate}`, { status: 'active' })).json.inactive_reason, null);
+  });
+
   test('an import adds everyone, skipping blank names and references already on file', async () => {
     await call('POST', '/participants', { full_name: 'Already Here', external_ref: 'REF-1' });
     const res = await call('POST', '/participants/import', {
@@ -215,9 +237,10 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       ), import_audit AS (
         INSERT INTO audit_log (actor_id, action, entity_type, metadata, created_at)
         SELECT $1, 'public_health.participants.imported', 'public_health_participant',
-               '{"source":"excel","created":1}'::jsonb, created_at FROM participant
+               '{"source":"excel","created":1,"inactive":1}'::jsonb, created_at FROM participant
       )
       SELECT id FROM participant`, [manager.reviewer.id]);
+    assert.equal((await call('GET', `/participants/${previousImport}`)).json.inactive_reason, 'older_excel_import');
     const { json: { id: priorConsent } } = await call('POST', '/participants', {
       full_name: 'Previously Consented', consent_on: '2026-10-11',
     });
@@ -238,6 +261,8 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(profiles.get(priorConsent).consent_on, '2026-10-11');
     assert.equal(profiles.get(noConsent).consent_on, null);
     assert.equal(profiles.get(notSelected).status, 'inactive');
+    assert.equal(profiles.get(notSelected).inactive_reason, 'deactivated');
+    assert.equal(profiles.get(previousImport).inactive_reason, null);
     const audit = (await pool.query("SELECT metadata FROM audit_log WHERE action = 'public_health.participants.bulk_activated' ORDER BY id DESC LIMIT 1")).rows[0];
     assert.deepEqual(new Set(audit.metadata.participant_ids), new Set([previousImport, priorConsent, noConsent]));
   });

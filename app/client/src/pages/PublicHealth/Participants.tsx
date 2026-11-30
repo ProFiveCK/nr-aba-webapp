@@ -10,7 +10,7 @@ import { compareCells, useTableSort } from '../../lib/tableSort';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import { parseCsvRows } from '../../lib/utils';
 import { printReport, escapeHtml } from '../../lib/print';
-import { LEVELS, attendedText, formatBsbInput, matchesSearch, money, useFitForDutyAccess } from '../../features/public-health/format';
+import { LEVELS, attendedText, formatBsbInput, inactiveParticipantDetails, matchesSearch, money, useFitForDutyAccess } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
@@ -57,7 +57,7 @@ export function Participants() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [levelFilter, setLevelFilter] = useState<'all' | PublicHealthTierCode>('all');
   const [department, setDepartment] = useState('all');
   const [focus, setFocus] = useState<Focus>('all');
@@ -109,6 +109,11 @@ export function Participants() {
   }, [participants, search, statusFilter, levelFilter, department, focus, sort]);
   const pages = usePagination(filtered, `${search}|${statusFilter}|${levelFilter}|${department}|${focus}`);
   const departments = useMemo(() => [...new Set(participants.map((p) => p.department_label).filter(Boolean) as string[])].sort(), [participants]);
+
+  const selectFocus = (next: Focus) => {
+    setStatusFilter('active');
+    setFocus(focus === next ? 'all' : next);
+  };
 
   const onImportFile = async (file: File) => {
     try {
@@ -193,11 +198,11 @@ export function Participants() {
         </div>
 
         <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${isManager ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
-          <FocusTile label="Active" value={active.length} detail={LEVELS.map((l) => `${l} ${counts.byLevel[l]}`).join(' · ')} selected={focus === 'all'} onClick={() => setFocus('all')} />
-          <FocusTile label="Ready to move up" value={counts.ready} icon={<TrendingUp size={16} aria-hidden="true" />} tone={counts.ready ? 'good' : undefined} selected={focus === 'ready'} onClick={() => setFocus(focus === 'ready' ? 'all' : 'ready')} />
-          <FocusTile label="No attendance in 2 weeks" value={counts.away} icon={<AlertTriangle size={16} aria-hidden="true" />} tone={counts.away ? 'warn' : undefined} selected={focus === 'away'} onClick={() => setFocus(focus === 'away' ? 'all' : 'away')} />
+          <FocusTile label="Active" value={active.length} detail={LEVELS.map((l) => `${l} ${counts.byLevel[l]}`).join(' · ')} selected={statusFilter === 'active' && focus === 'all'} onClick={() => selectFocus('all')} />
+          <FocusTile label="Ready to move up" value={counts.ready} icon={<TrendingUp size={16} aria-hidden="true" />} tone={counts.ready ? 'good' : undefined} selected={focus === 'ready'} onClick={() => selectFocus('ready')} />
+          <FocusTile label="No attendance in 2 weeks" value={counts.away} icon={<AlertTriangle size={16} aria-hidden="true" />} tone={counts.away ? 'warn' : undefined} selected={focus === 'away'} onClick={() => selectFocus('away')} />
           {isManager && (
-            <FocusTile label="Bank details missing" value={counts.bank} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => setFocus(focus === 'bank' ? 'all' : 'bank')} />
+            <FocusTile label="Bank details missing" value={counts.bank} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => selectFocus('bank')} />
           )}
         </div>
 
@@ -210,10 +215,13 @@ export function Participants() {
             placeholder="Search ID, name, department, village"
             className="wellness-input min-w-0 flex-1 sm:max-w-sm"
           />
-          <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="wellness-input">
+          <select aria-label="Filter by status" value={statusFilter} onChange={(e) => {
+            setStatusFilter(e.target.value as typeof statusFilter);
+            setFocus('all');
+          }} className="wellness-input">
+            <option value="all">All statuses</option>
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
-            <option value="all">All statuses</option>
           </select>
           {departments.length > 0 && (
             <select aria-label="Filter by department" value={department} onChange={(e) => setDepartment(e.target.value)} className="wellness-input max-w-56">
@@ -283,8 +291,8 @@ export function Participants() {
                           : <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Missing</span>}
                       </td>
                     )}
-                    <td className="px-3 py-2">
-                      <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-600'}`}>{p.status}</span>
+                    <td className="w-56 px-3 py-2">
+                      <ParticipantStatus participant={p} showBank={isManager} />
                     </td>
                     <td className="px-3 py-2 text-right text-gray-400"><ChevronRight size={18} aria-hidden="true" /></td>
                   </tr>
@@ -311,7 +319,10 @@ export function Participants() {
                 <div><span className="text-gray-500">Last attended</span><div className="font-medium text-gray-800">{formatDate(p.last_attended_on)}</div>
                   {p.status === 'active' && p.not_attending && <span className="text-xs font-semibold text-amber-700">Not attending</span>}</div>
               </div>
-              {isManager && !p.bank_ready && <p className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Bank details missing</p>}
+              <div className="mt-3 border-t border-gray-100 pt-2.5">
+                <ParticipantStatus participant={p} showBank={isManager} />
+                {isManager && p.status === 'active' && !p.bank_ready && <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Bank details missing</p>}
+              </div>
             </Link>
           ))}
         </div>
@@ -321,7 +332,6 @@ export function Participants() {
       {importing && isManager && (
         <ParticipantImport participants={participants} onClose={() => setImporting(false)} onImported={(result) => {
           setImporting(false);
-          if (result.created) setStatusFilter('active');
           const skipped = result.skippedRows.length ? ` Possible matches skipped on rows ${result.skippedRows.join(', ')}.` : '';
           addToast(`Imported ${result.created} active participant(s).${skipped}`, 'success');
           void load();
@@ -330,7 +340,6 @@ export function Participants() {
       {activating && isManager && (
         <ParticipantBulkActivation participants={inactive} onClose={() => setActivating(false)} onActivated={(result) => {
           setActivating(false);
-          if (result.activated) setStatusFilter('active');
           const skipped = result.skipped ? ` ${result.skipped} already active or unavailable.` : '';
           addToast(`Activated ${result.activated} participant(s).${skipped}`, 'success');
           void load();
@@ -344,6 +353,21 @@ export function Participants() {
         />
       )}
       {levelFor && <LevelForm participant={levelFor} onClose={() => setLevelFor(null)} onSaved={replace} />}
+    </div>
+  );
+}
+
+function ParticipantStatus({ participant, showBank }: { participant: PublicHealthParticipant; showBank: boolean }) {
+  const inactive = inactiveParticipantDetails(participant, showBank);
+  return (
+    <div>
+      <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${inactive ? 'bg-gray-100 text-gray-700' : 'bg-emerald-50 text-emerald-700'}`}>{inactive ? 'Inactive' : 'Active'}</span>
+      {inactive && (
+        <div className="mt-1 space-y-0.5 text-xs text-gray-600">
+          <p>{inactive.reason}</p>
+          {inactive.missing && <p>Missing {inactive.missing}</p>}
+        </div>
+      )}
     </div>
   );
 }

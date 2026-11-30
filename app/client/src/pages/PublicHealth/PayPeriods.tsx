@@ -10,7 +10,7 @@ import { formatBatchCode, toBase64 } from '../../lib/utils';
 import { HEADER_PRESETS } from '../../lib/constants';
 import { printReport } from '../../lib/print';
 import type { HeaderData } from '../Generator/types';
-import type { PublicHealthPayPeriod, PublicHealthPeriodEntry } from '../../features/public-health/types';
+import type { PublicHealthPayPeriod, PublicHealthPeriodEntry, PublicHealthSettings } from '../../features/public-health/types';
 
 function toDDMMYY(dateStr: string): string {
   const [y, m, d] = dateStr.split('-');
@@ -152,6 +152,7 @@ export function PayPeriods() {
     }
     setGenerating(true);
     try {
+      const { funding_account_reference } = await apiClient.get<PublicHealthSettings>('/public-health/settings');
       const preset = HEADER_PRESETS['CBA-RON'];
       const header: HeaderData = {
         fi: preset.fi,
@@ -168,6 +169,7 @@ export function PayPeriods() {
         balance_bsb: preset.balance_bsb,
         balance_acct: preset.balance_acct,
         balance_title: preset.balance_title,
+        balance_lodgement_ref: funding_account_reference ?? undefined,
       };
       const transactions = active.map((e) => ({
         bsb: e.bank_bsb || '',
@@ -187,6 +189,7 @@ export function PayPeriods() {
           period_id: selected.id,
           paid_date: selected.paid_date,
           participant_count: active.length,
+          funding_account_reference,
         },
       });
       await apiClient.patch(`/public-health/pay-periods/${selected.id}/status`, { status: 'submitted' });
@@ -547,7 +550,7 @@ export function PayPeriods() {
               <label className="block text-sm font-medium text-gray-700">Paid date (value date)
                 <input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500" />
               </label>
-              <p className="text-xs text-gray-500">Paid from CBA-RON ({HEADER_PRESETS['CBA-RON'].trace_bsb} {HEADER_PRESETS['CBA-RON'].trace_acct}). Description: ALLOW-HEALTH.</p>
+              <p className="text-xs text-gray-500">Paid from CBA-RON ({HEADER_PRESETS['CBA-RON'].trace_bsb} {HEADER_PRESETS['CBA-RON'].trace_acct}). The debit uses the <Link to="/fit-for-duty/settings#payment-details" className="font-semibold underline">funding account reference</Link> in Settings.</p>
             </div>
             <ModalActions>
               <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>Cancel</Button>

@@ -22,12 +22,13 @@ export const canManage = (user) => user?.permissions?.[PERMISSIONS.PUBLIC_HEALTH
 /** The programme-wide settings: one row, read by the pay runs, the ABA upload and the level rule. */
 export async function loadProgrammeSettings(db = pool) {
   const { rows: [row] } = await db.query(
-    'SELECT department_code, phase_weeks, attendance_percent, updated_at FROM public_health_settings WHERE id = TRUE'
+    'SELECT department_code, phase_weeks, attendance_percent, funding_account_reference, updated_at FROM public_health_settings WHERE id = TRUE'
   );
   return {
     department_code: row?.department_code ?? null,
     phase_weeks: row?.phase_weeks ?? 12,
     attendance_percent: row?.attendance_percent ?? 100,
+    funding_account_reference: row?.funding_account_reference ?? null,
     updated_at: row?.updated_at ?? null,
   };
 }

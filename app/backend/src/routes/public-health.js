@@ -246,12 +246,15 @@ router.put(
     body('department_code').optional({ nullable: true, checkFalsy: true }).matches(/^\d{2}$/).withMessage('The department code is two digits.'),
     body('phase_weeks').optional().isInt({ min: 1, max: 104 }).withMessage('A phase is 1 to 104 weeks.'),
     body('attendance_percent').optional().isInt({ min: 1, max: 100 }).withMessage('Attendance needed is 1 to 100%.'),
+    body('funding_account_reference').optional({ nullable: true }).isString().bail().trim()
+      .matches(/^[ -~]{0,18}$/).withMessage('The funding account reference must use up to 18 standard characters.'),
   ],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const before = await loadProgrammeSettings();
-    const updates = collectUpdates(req.body, ['department_code', 'phase_weeks', 'attendance_percent']);
+    const updates = collectUpdates(req.body, ['department_code', 'phase_weeks', 'attendance_percent', 'funding_account_reference']);
     if ('department_code' in updates) updates.department_code = updates.department_code ? String(updates.department_code).trim() : null;
+    if ('funding_account_reference' in updates) updates.funding_account_reference ||= null;
     for (const key of ['phase_weeks', 'attendance_percent']) if (key in updates) updates[key] = Number(updates[key]);
     if (Object.keys(updates).length) {
       const { clause, values } = buildUpdateAssignments({ ...updates, updated_by: req.user.id }, 0);

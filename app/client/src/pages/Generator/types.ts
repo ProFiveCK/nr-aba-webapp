@@ -26,6 +26,8 @@ export interface HeaderData {
     balance_bsb: string;
     balance_acct: string;
     balance_title: string;
+    /** Optional, explicit lodgement reference on the funding debit. */
+    balance_lodgement_ref?: string;
     /** Internal selected preset key (not sent to ABA file) */
     __preset?: string;
 }

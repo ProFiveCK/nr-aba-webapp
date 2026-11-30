@@ -10,7 +10,7 @@ import {
   notifySubmitterOfApproval,
   notifySubmitterOfRejection,
 } from '../services/mailService.js';
-import { amendValueDate, parseAbaFile } from '../lib/abaFile.js';
+import { amendValueDate, DEBIT_CODE, parseAbaFile } from '../lib/abaFile.js';
 import { ServiceError } from '../lib/serviceError.js';
 import { loadProgrammeSettings } from '../services/publicHealthRecords.js';
 import { findPdConflict } from '../lib/pdNumber.js';
@@ -252,8 +252,8 @@ router.post(
     const fallbackDept = req.body.dept_code ? String(req.body.dept_code).trim() : '';
     // A Fit for Duty pay run is filed under the programme's own department
     // code, whoever generates it; the account's code is only the fallback.
-    const programmeDept = workflowType === 'public_health' ? (await loadProgrammeSettings()).department_code : null;
-    const deptCode = programmeDept || accountDept || fallbackDept;
+    const programmeSettings = workflowType === 'public_health' ? await loadProgrammeSettings() : null;
+    const deptCode = programmeSettings?.department_code || accountDept || fallbackDept;
     if (!/^\d{2}$/.test(deptCode)) {
       res.status(400).json({
         message: workflowType === 'public_health'
@@ -308,6 +308,14 @@ router.post(
         throw new ServiceError(400, 'Invalid pay run identifier.');
       }
       metadata.period_id = payPeriodId.toLowerCase();
+      const reference = programmeSettings.funding_account_reference;
+      if (reference || metadata.funding_account_reference != null) {
+        const debits = abaFile.details.filter((detail) => detail.txnCode === DEBIT_CODE);
+        if (!reference || debits.length !== 1 || debits[0].lodgementRef !== reference) {
+          throw new ServiceError(409, 'The ABA funding account reference does not match Fit for Duty Settings. Generate the ABA again.');
+        }
+        metadata.funding_account_reference = reference;
+      }
     }
     const preparedByRaw = typeof metadata.prepared_by === 'string' ? metadata.prepared_by.trim() : '';
     const preparedBy = preparedByRaw || account.display_name || account.email;
@@ -609,7 +617,7 @@ router.patch(
     try {
       const { rows } = await pool.query(
         `SELECT batch_id, code, root_batch_id, department_code, file_name, checksum, created_at, transactions,
-                stage, stage_updated_at, pd_number, submitted_email, submitted_by, is_draft, file_data
+                stage, stage_updated_at, pd_number, submitted_email, submitted_by, is_draft, file_data, workflow_type
            FROM batch_archives
           WHERE deleted_at IS NULL
             AND code = $1
@@ -633,7 +641,10 @@ router.patch(
         res.status(400).json({ message: 'Original payload unavailable. Cannot rebuild ABA automatically.' });
         return;
       }
-      const fileData = amendValueDate(record.file_data, { proc, desc, remitter });
+      const fileData = amendValueDate(record.file_data, {
+        proc, desc, remitter,
+        preserveDebitReference: record.workflow_type === 'public_health' && Boolean(metadata.funding_account_reference),
+      });
       metadata.payload = { ...metadata.payload, header: { ...metadata.payload.header, proc } };
       if (typeof desc === 'string') metadata.payload.header.desc = desc;
       if (typeof remitter === 'string') metadata.payload.header.remitter = remitter;

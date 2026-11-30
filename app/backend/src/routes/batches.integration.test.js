@@ -76,6 +76,48 @@ describe('batch routes', { skip: skipWithoutDatabase }, () => {
     assert.match(refused.json.message, /Fit for Duty department code in Settings/);
   });
 
+  test('a Fit for Duty ABA carries the configured funding reference through value date changes', async () => {
+    const { rows: [period] } = await pool.query(
+      "INSERT INTO public_health_pay_periods (paid_date) VALUES ('2026-11-26') RETURNING id"
+    );
+    const funding = 'FIT4DUTY-HEALTH';
+    await pool.query('UPDATE public_health_settings SET funding_account_reference = $1 WHERE id = TRUE', [funding]);
+    try {
+      const template = abaFile(GOOD, { desc: 'ALLOW-HEALTH' });
+      const records = template.toString('utf8').split('\r\n');
+      const debitIndex = records.findIndex((line) => line[0] === '1' && line.slice(18, 20) === '13');
+      const beforeDebit = records[debitIndex];
+      records[debitIndex] = beforeDebit.slice(0, 62) + funding.padEnd(18) + beforeDebit.slice(80);
+      const payload = {
+        pd_number: nextPd(),
+        workflow_type: 'public_health',
+        metadata: { ...payloadFor(GOOD), period_id: period.id, funding_account_reference: funding },
+      };
+      const submitPayRun = (bytes) => app.call('POST', '/api/batches', {
+        token: submitter.token, body: { ...payload, aba_content: bytes.toString('base64') },
+      });
+      const stale = await submitPayRun(template);
+      assert.equal(stale.status, 409);
+      assert.match(stale.json.message, /funding account reference/);
+      const submitted = await submitPayRun(Buffer.from(records.join('\r\n')));
+      assert.equal(submitted.status, 201, JSON.stringify(submitted.json));
+      assert.equal(submitted.json.metadata.funding_account_reference, funding);
+
+      await pool.query("UPDATE public_health_settings SET funding_account_reference = 'OTHER REFERENCE' WHERE id = TRUE");
+      const updated = await app.call('PATCH', '/api/batches/' + submitted.json.code + '/value-date', {
+        token: reviewer.token, body: { proc: '271126' },
+      });
+      assert.equal(updated.status, 200, JSON.stringify(updated.json));
+      const changed = (await stored(submitted.json.code)).text.split('\r\n');
+      assert.equal(changed[0].slice(74, 80), '271126');
+      assert.equal(changed[debitIndex], records[debitIndex]);
+      assert.equal(changed[1], records[1]);
+    } finally {
+      await pool.query('UPDATE public_health_settings SET funding_account_reference = NULL WHERE id = TRUE');
+      await pool.query('DELETE FROM public_health_pay_periods WHERE id = $1', [period.id]);
+    }
+  });
+
   test('a valid batch is stored with a server checksum and audited', async () => {
     const res = await submit(submitter, GOOD);
     assert.equal(res.status, 201);

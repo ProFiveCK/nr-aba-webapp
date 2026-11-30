@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { LoadingState } from '../../components/Ui';
@@ -11,6 +12,7 @@ const SOURCE = HEADER_PRESETS['CBA-RON'];
 
 export function SettingsPanel() {
   const { addToast } = useToast();
+  const { hash } = useLocation();
   const [tiers, setTiers] = useState<PublicHealthTier[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -20,6 +22,9 @@ export function SettingsPanel() {
   const [deptCode, setDeptCode] = useState('');
   const [savedDept, setSavedDept] = useState('');
   const [savingDept, setSavingDept] = useState(false);
+  const [reference, setReference] = useState('');
+  const [savedReference, setSavedReference] = useState('');
+  const [savingReference, setSavingReference] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -31,6 +36,8 @@ export function SettingsPanel() {
       setTiers(tierRows || []);
       setDeptCode(settings?.department_code ?? '');
       setSavedDept(settings?.department_code ?? '');
+      setReference(settings?.funding_account_reference ?? '');
+      setSavedReference(settings?.funding_account_reference ?? '');
       const current = { phase_weeks: String(settings.phase_weeks), attendance_percent: String(settings.attendance_percent) };
       setRule(current);
       setSavedRule(current);
@@ -44,6 +51,10 @@ export function SettingsPanel() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!loading && hash === '#payment-details') document.getElementById('payment-details')?.scrollIntoView();
+  }, [hash, loading]);
 
   const saveTiers = async () => {
     setSaving(true);
@@ -70,6 +81,22 @@ export function SettingsPanel() {
       addToast((err as Error)?.message || 'The department code could not be saved.', 'error');
     } finally {
       setSavingDept(false);
+    }
+  };
+
+  const saveReference = async () => {
+    setSavingReference(true);
+    try {
+      const saved = await apiClient.put<PublicHealthSettings>('/public-health/settings', {
+        funding_account_reference: reference.trim() || null,
+      });
+      setReference(saved.funding_account_reference ?? '');
+      setSavedReference(saved.funding_account_reference ?? '');
+      addToast('Funding account reference saved.', 'success');
+    } catch (err) {
+      addToast((err as Error)?.message || 'The funding account reference could not be saved.', 'error');
+    } finally {
+      setSavingReference(false);
     }
   };
 
@@ -171,7 +198,7 @@ export function SettingsPanel() {
         </div>
       </section>
 
-      <section className="app-panel p-6">
+      <section id="payment-details" className="app-panel scroll-mt-4 p-6">
         <h2 className="text-lg font-semibold text-gray-900">Payment details</h2>
         <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className={`rounded-lg border p-3 ${savedDept ? 'border-gray-200 bg-gray-50/50' : 'border-amber-300 bg-amber-50/60'}`}>
@@ -199,11 +226,21 @@ export function SettingsPanel() {
             <dt className="text-xs uppercase tracking-wide text-gray-500">Source account</dt>
             <dd className="mt-1 font-mono text-sm font-medium text-gray-900">{SOURCE.trace_acct}</dd>
           </div>
-          <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-3">
-            <dt className="text-xs uppercase tracking-wide text-gray-500">Description</dt>
-            <dd className="mt-1 text-sm font-medium text-gray-900">ALLOW-HEALTH</dd>
-          </div>
         </dl>
+        <div className="mt-4 border-t border-gray-200 pt-4">
+          <label htmlFor="ffd-funding-reference" className="text-sm font-semibold text-gray-900">Funding account reference</label>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <input id="ffd-funding-reference" value={reference} onChange={(e) => setReference(e.target.value)}
+              maxLength={18} placeholder="FIT4DUTY-HEALTH" aria-describedby="ffd-reference-help"
+              className="wellness-input w-full max-w-xs font-mono" />
+            <button onClick={saveReference} disabled={savingReference || reference.trim() === savedReference} className="toolbar-button">
+              {savingReference ? 'Saving…' : 'Save reference'}
+            </button>
+          </div>
+          <p id="ffd-reference-help" className="mt-2 text-sm text-gray-600">
+            Up to 18 characters on the main bank account debit. A blank field uses the date-based ALLOW-HEALTH reference.
+          </p>
+        </div>
       </section>
 
     </div>

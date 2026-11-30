@@ -121,6 +121,24 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal(again.json.session.attended, 1);
   });
 
+  test('concurrent participant deletion and check-in preserve whichever write commits first', async () => {
+    const participant = await addParticipant({ full_name: 'Check-in and deletion' });
+    const session = await openSession((await addProgramme()).id);
+    const [checkIn, deletion] = await Promise.all([
+      byName(session.id, participant.id),
+      officerCall('DELETE', `/participants/${participant.id}/registration`),
+    ]);
+    if (checkIn.status === 201) {
+      assert.equal(deletion.status, 409);
+      assert.match(deletion.json.message, /attendance records/);
+      assert.equal((await officerCall('GET', `/sessions/${session.id}`)).json.attended, 1);
+    } else {
+      assert.equal(checkIn.status, 404);
+      assert.equal(deletion.status, 204);
+      assert.equal((await officerCall('GET', `/sessions/${session.id}`)).json.attended, 0);
+    }
+  });
+
   test('a paper register records eligible people once, retaining existing scans and recording who entered it', async () => {
     const existing = await addParticipant({ full_name: 'Existing Scanner' });
     const added = await addParticipant({ full_name: 'From Paper' });

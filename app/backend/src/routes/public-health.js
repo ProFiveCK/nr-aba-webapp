@@ -120,7 +120,9 @@ async function payRunPeople(client, paidDate) {
           LIMIT 1
        ) l ON TRUE
        LEFT JOIN public_health_tiers t ON t.code = COALESCE(l.level, 'LV1')
-      WHERE p.status = 'active'`
+      WHERE p.status = 'active'
+      ORDER BY p.id
+      FOR KEY SHARE OF p`
   );
   return rows.map((row) => ({ ...row, attendance: tally(sessions, attended.get(row.id) || new Set(), from, to) }));
 }
@@ -592,6 +594,46 @@ router.delete(
       console.error('Failed to deactivate public health participant', err);
       res.status(500).json({ message: 'Failed to deactivate participant.' });
     }
+  }
+);
+
+router.delete(
+  '/participants/:id/registration',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [param('id').isUUID()],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    await withTransaction(pool, async (client) => {
+      // A new attendance or pay-run entry must take a foreign-key lock on
+      // this row. Check for committed entries after acquiring the lock.
+      const { rows: [participant] } = await client.query(
+        'SELECT id, participant_no FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]
+      );
+      if (!participant) throw notFound('Participant not found.');
+
+      const { rows: [links] } = await client.query(
+        `SELECT EXISTS (SELECT 1 FROM public_health_attendance WHERE participant_id = $1) AS has_attendance,
+                EXISTS (SELECT 1 FROM public_health_period_entries WHERE participant_id = $1) AS has_pay_run`,
+        [participant.id]
+      );
+      if (links.has_attendance || links.has_pay_run) {
+        const reason = links.has_attendance && links.has_pay_run
+          ? 'attendance and pay-run records'
+          : links.has_attendance ? 'attendance records' : 'a pay-run entry';
+        throw new ServiceError(409, `This participant has ${reason}. Deactivate them to keep their history.`);
+      }
+
+      await client.query('DELETE FROM public_health_participants WHERE id = $1', [participant.id]);
+      await recordAudit({
+        client,
+        actor: req.user,
+        action: 'public_health.participant.deleted',
+        entityType: 'public_health_participant',
+        entityId: participant.id,
+        metadata: { participant_code: participantCode(participant.participant_no) },
+      });
+    });
+    res.status(204).end();
   }
 );
 

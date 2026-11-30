@@ -25,6 +25,7 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
 
   async function reset() {
     await pool.query('DELETE FROM public_health_pay_periods');
+    await pool.query('DELETE FROM public_health_registration_targets');
     await pool.query('DELETE FROM public_health_sessions');
     await pool.query('DELETE FROM public_health_programmes');
     await pool.query('DELETE FROM public_health_participants');
@@ -118,6 +119,97 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal(again.json.result, 'already');
     assert.ok(again.json.recorded_at);
     assert.equal(again.json.session.attended, 1);
+  });
+
+  test('a paper register records eligible people once, retaining existing scans and recording who entered it', async () => {
+    const existing = await addParticipant({ full_name: 'Existing Scanner' });
+    const added = await addParticipant({ full_name: 'From Paper' });
+    const inactive = await addParticipant({ full_name: 'Inactive Participant' });
+    await officerCall('DELETE', '/participants/' + inactive.id);
+    const session = await openSession((await addProgramme()).id);
+    assert.equal((await scan(session.id, existing.card)).status, 201);
+
+    const path = '/sessions/' + session.id + '/attendance/bulk';
+    const participant_ids = [existing.id, added.id.toUpperCase(), inactive.id, randomUUID(), added.id];
+    const result = await staffCall('POST', path, { participant_ids });
+    assert.equal(result.status, 201, JSON.stringify(result.json));
+    assert.deepEqual([result.json.recorded, result.json.already, result.json.unavailable], [1, 1, 2]);
+    assert.equal(result.json.session.attended, 2);
+    assert.equal(result.json.session.attendance.find((a) => a.participant_id === existing.id).method, 'scan');
+    assert.equal(result.json.session.attendance.find((a) => a.participant_id === added.id).method, 'name');
+    assert.equal(JSON.stringify(result.json).includes('bank_account'), false);
+    const audit = await lastAudit(pool, 'public_health.attendance.recorded', added.id);
+    assert.equal(audit.actor_id, staff.reviewer.id);
+    assert.equal(audit.metadata.source, 'paper_register');
+    assert.equal(audit.after.session_id, session.id);
+
+    const retry = await staffCall('POST', path, { participant_ids });
+    assert.deepEqual([retry.status, retry.json.recorded, retry.json.already, retry.json.unavailable], [200, 0, 2, 2]);
+    assert.equal((await lastAudit(pool, 'public_health.attendance.recorded', added.id)).id, audit.id);
+    assert.equal((await staffCall('POST', path, { participant_ids: [added.id, 'invalid'] })).status, 422);
+  });
+
+  test('overlapping paper register saves do not duplicate attendance or audit events', async () => {
+    const first = await addParticipant({ full_name: 'First' });
+    const second = await addParticipant({ full_name: 'Second' });
+    const session = await openSession((await addProgramme()).id);
+    const path = '/sessions/' + session.id + '/attendance/bulk';
+    const results = await Promise.all([
+      staffCall('POST', path, { participant_ids: [first.id, second.id] }),
+      officerCall('POST', path, { participant_ids: [second.id, first.id] }),
+    ]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 201]);
+    assert.deepEqual(results.map((r) => r.json.recorded).sort(), [0, 2]);
+    const { rows: [{ n }] } = await pool.query(
+      "SELECT count(*)::int AS n FROM audit_log WHERE action = 'public_health.attendance.recorded' AND after->>'session_id' = $1",
+      [session.id]
+    );
+    assert.equal(n, 2);
+  });
+
+  test('the dashboard counts registrations and unique attendees by date and groups divisions under their department', async () => {
+    const { rows: [head, branch] } = await pool.query(
+      "INSERT INTO department_profiles (department_code, division_code, name) VALUES ('84', '00', 'Report Department'), ('84', '31', 'Report Branch') RETURNING id"
+    );
+    const from = await daysAgo(9);
+    const to = await daysAgo(2);
+    const earlier = await daysAgo(10);
+    const watching = await addParticipant({ full_name: 'New Enrollee', enrolled_on: from, department_profile_id: branch.id });
+    const returning = await addParticipant({ full_name: 'Returning Enrollee', enrolled_on: earlier, department_profile_id: head.id });
+    await addParticipant({ full_name: 'Unassigned Enrollee', enrolled_on: to });
+    await addParticipant({ full_name: 'Outside Period', enrolled_on: today, department_profile_id: head.id });
+
+    const programme = await addProgramme();
+    const before = await openSession(programme.id, earlier);
+    const first = await openSession(programme.id, from);
+    const last = await openSession(programme.id, to);
+    await openSession(programme.id, await daysAgo(3));
+    for (const [session, participant] of [[before, watching], [first, watching], [last, watching], [last, returning]]) {
+      assert.equal((await byName(session.id, participant.id)).status, 201);
+    }
+
+    const reportPath = '/dashboard?from=' + from + '&to=' + to;
+    const report = await staffCall('GET', reportPath);
+    assert.equal(report.status, 200, JSON.stringify(report.json));
+    assert.deepEqual(report.json.totals, { registered: 2, attended: 2, check_ins: 3, sessions: 2 });
+    const row = report.json.departments.find((d) => d.department_code === '84');
+    assert.deepEqual(row, { department_code: '84', department_name: 'Report Department', target: null, registered: 1, attended: 2, check_ins: 3 });
+    assert.equal(report.json.departments.find((d) => d.department_code === null).registered, 1);
+    assert.equal(JSON.stringify(report.json).includes('New Enrollee'), false);
+    assert.equal((await staffCall('GET', '/dashboard?from=' + to + '&to=' + from)).status, 400);
+    assert.equal((await staffCall('GET', '/dashboard?from=2026-02-30&to=2026-03-01')).status, 422);
+
+    const targetPath = '/dashboard/targets/84';
+    assert.equal((await staffCall('PUT', targetPath, { from, to, target: 12 })).status, 403);
+    assert.equal((await officerCall('PUT', targetPath, { from, to, target: 1.5 })).status, 422);
+    assert.deepEqual((await officerCall('PUT', targetPath, { from, to, target: 12 })).json, { target: 12 });
+    assert.equal((await staffCall('GET', reportPath)).json.departments.find((d) => d.department_code === '84').target, 12);
+    assert.equal((await staffCall('GET', '/dashboard?from=' + earlier + '&to=' + to)).json.departments.find((d) => d.department_code === '84').target, null);
+    assert.deepEqual((await officerCall('PUT', targetPath, { from, to, target: 0 })).json, { target: 0 });
+    assert.equal((await staffCall('GET', reportPath)).json.departments.find((d) => d.department_code === '84').target, 0);
+    assert.deepEqual((await officerCall('PUT', targetPath, { from, to, target: null })).json, { target: null });
+    const targetAudit = await lastAudit(pool, 'public_health.registration_target.updated', '84');
+    assert.deepEqual([targetAudit.metadata.from, targetAudit.metadata.to, targetAudit.after.target], [from, to, null]);
   });
 
   test('unknown, replaced and inactive cards are refused and record nothing', async () => {

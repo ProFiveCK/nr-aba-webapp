@@ -17,6 +17,7 @@ import {
   attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
 } from '../services/publicHealthRecords.js';
 import attendanceRouter from './public-health-attendance.js';
+import dashboardRouter from './public-health-dashboard.js';
 
 const router = express.Router();
 const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
@@ -974,6 +975,6 @@ router.post(
 );
 
 // Attendance: programmes, sessions, scanning, cards and the single participant record.
-router.use(attendanceRouter);
+router.use(attendanceRouter, dashboardRouter);
 
 export default router;

@@ -225,6 +225,15 @@ function scanPayload(summary) {
   return { id, full_name, participant_code, department_label, village, current_level, card, phase, ready_level };
 }
 
+function auditAttendance(actor, session, participantId, method, { client, source } = {}) {
+  return recordAudit({
+    client, actor, action: 'public_health.attendance.recorded',
+    entityType: 'public_health_participant', entityId: participantId,
+    after: { session_id: session.id, programme: session.programme, held_on: session.held_on, method },
+    metadata: source ? { source } : undefined,
+  });
+}
+
 // Records one person at a session, from their card or by name. Scanning the
 // same card twice is not an error: the reply says they were already in.
 router.post(
@@ -264,10 +273,7 @@ router.post(
     });
     const { session, participant, recorded } = outcome;
     if (recorded) {
-      await recordAudit({
-        actor: req.user, action: 'public_health.attendance.recorded', entityType: 'public_health_participant', entityId: participant.id,
-        after: { session_id: session.id, programme: session.programme, held_on: session.held_on, method: byCard ? 'scan' : 'name' },
-      });
+      await auditAttendance(req.user, session, participant.id, byCard ? 'scan' : 'name');
     }
     const [summary] = await loadParticipantSummaries(pool, { participantId: participant.id });
     res.status(recorded ? 201 : 200).json({
@@ -276,6 +282,41 @@ router.post(
       participant: scanPayload(summary),
       session: await getSession(session.id),
     });
+  }
+);
+
+router.post(
+  '/sessions/:id/attendance/bulk',
+  STAFF,
+  [
+    param('id').isUUID(),
+    body('participant_ids').isArray({ min: 1, max: 300 }).withMessage('Select between 1 and 300 participants.'),
+    body('participant_ids.*').isString().bail().isUUID(),
+  ],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const ids = [...new Set(req.body.participant_ids.map((id) => id.toLowerCase()))];
+    const outcome = await withTransaction(pool, async (client) => {
+      const { rows: [session] } = await client.query(
+        `SELECT s.id, s.held_on, pr.name AS programme FROM public_health_sessions s
+           JOIN public_health_programmes pr ON pr.id = s.programme_id WHERE s.id = $1 FOR KEY SHARE OF s`,
+        [req.params.id]
+      );
+      if (!session) throw notFound('Session not found.');
+      const { rows: eligible } = await client.query(
+        "SELECT id FROM public_health_participants WHERE id = ANY($1::uuid[]) AND status = 'active' ORDER BY id FOR SHARE",
+        [ids]
+      );
+      const { rows: added } = await client.query(
+        `INSERT INTO public_health_attendance (session_id, participant_id, method, recorded_by)
+           SELECT $1, participant_id, 'name', $3 FROM unnest($2::uuid[]) AS chosen(participant_id) ORDER BY participant_id
+         ON CONFLICT (session_id, participant_id) DO NOTHING RETURNING participant_id`,
+        [session.id, eligible.map(({ id }) => id), req.user.id]
+      );
+      for (const { participant_id } of added) await auditAttendance(req.user, session, participant_id, 'name', { client, source: 'paper_register' });
+      return { recorded: added.length, already: eligible.length - added.length, unavailable: ids.length - eligible.length };
+    });
+    res.status(outcome.recorded ? 201 : 200).json({ ...outcome, session: await getSession(req.params.id) });
   }
 );
 

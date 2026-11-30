@@ -9,11 +9,13 @@ import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
 import { METHOD_TEXT, attendedText, looksLikeCard, matchesSearch } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
+import { ParticipantSelectionDialog } from './ParticipantSelectionDialog';
 import { prepareSound, signal, useQrScanner } from './scanner';
 import { printRegister } from './printing';
 import type { PublicHealthParticipant, PublicHealthScanResult, PublicHealthSession } from '../../features/public-health/types';
 
 type Result = { tone: 'good' | 'warn' | 'bad'; title: string; detail?: string; ready?: string | null };
+type BulkAttendanceResult = { recorded: number; already: number; unavailable: number; session: PublicHealthSession };
 
 const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
 
@@ -34,6 +36,7 @@ export function SessionRegister() {
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [text, setText] = useState('');
+  const [paperOpen, setPaperOpen] = useState(false);
   const busy = useRef(false);
   const last = useRef({ code: '', at: 0 });
 
@@ -48,7 +51,7 @@ export function SessionRegister() {
   }, [id]);
 
   const record = useCallback(async (body: { card: string } | { participant_id: string }) => {
-    if (busy.current) return;
+    if (busy.current || paperOpen) return;
     busy.current = true;
     try {
       const r = await apiClient.post<PublicHealthScanResult>(`/public-health/sessions/${id}/attendance`, body);
@@ -68,19 +71,21 @@ export function SessionRegister() {
     } finally {
       busy.current = false;
     }
-  }, [id]);
+  }, [id, paperOpen]);
 
   // The camera sees the same card for several frames: one reading per card every few seconds.
   const onCode = useCallback((code: string) => {
+    if (paperOpen) return;
     const now = Date.now();
     if (code === last.current.code && now - last.current.at < 4000) return;
     last.current = { code, at: now };
     record({ card: code });
-  }, [record]);
-  const { videoRef, state: camera } = useQrScanner(onCode, scanning);
+  }, [paperOpen, record]);
+  const { videoRef, state: camera } = useQrScanner(onCode, scanning && !paperOpen);
 
   // A handheld scanner types the code and Enter. Caught here when no field has focus.
   useEffect(() => {
+    if (paperOpen) return;
     let buffer = '';
     let lastKey = 0;
     const onKey = (e: KeyboardEvent) => {
@@ -98,7 +103,7 @@ export function SessionRegister() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onCode]);
+  }, [onCode, paperOpen]);
 
   const present = useMemo(() => new Set(session?.attendance?.map((a) => a.participant_id)), [session]);
   const matches = useMemo(() => {
@@ -141,6 +146,7 @@ export function SessionRegister() {
   if (error || !session) return <div className="app-panel space-y-3 p-6"><BackLink /><EmptyState title={error || 'Session not found.'} /></div>;
 
   const attendance = session.attendance ?? [];
+  const available = people.filter(({ id }) => !present.has(id));
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -216,8 +222,10 @@ export function SessionRegister() {
       <section className="app-panel p-5">
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-semibold text-gray-900">Register</h3>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             {!attendance.length && <button onClick={deleteSession} className="wellness-row-action text-rose-700">Delete session</button>}
+            <button onClick={() => { if (!busy.current) setPaperOpen(true); }} className="wellness-row-action"
+              disabled={!available.length}>Enter paper register</button>
             <button onClick={() => printRegister(session)} className="wellness-row-action" disabled={!attendance.length}><Printer size={14} className="mr-1" aria-hidden="true" />Print</button>
           </div>
         </div>
@@ -239,6 +247,23 @@ export function SessionRegister() {
           </ul>
         )}
       </section>
+      {paperOpen && (
+        <ParticipantSelectionDialog title="Enter paper register"
+          description={session.programme + ' · ' + formatDate(session.held_on) + '. Select the people marked present.'}
+          searchLabel="Search participants" actionLabel="Mark present" participants={available}
+          onClose={() => setPaperOpen(false)}
+          onSubmit={async (ids) => {
+            const result = await apiClient.post<BulkAttendanceResult>('/public-health/sessions/' + id + '/attendance/bulk', {
+              participant_ids: ids,
+            });
+            setSession(result.session);
+            setPaperOpen(false);
+            setResult(null);
+            const already = result.already ? ' ' + result.already + ' already on the register.' : '';
+            const unavailable = result.unavailable ? ' ' + result.unavailable + ' unavailable.' : '';
+            addToast('Recorded attendance for ' + result.recorded + '.' + already + unavailable, 'success');
+          }} />
+      )}
     </div>
   );
 }

@@ -80,6 +80,22 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
             dp.department_code, dp.division_code, dp.name AS department_name,
             CASE WHEN pl.participant_id IS NULL THEN NULL WHEN pl.must_change THEN 'temporary' ELSE 'active' END AS portal,
             (pl.last_login_at AT TIME ZONE 'Pacific/Nauru')::date AS portal_last_login_at,
+            CASE
+              WHEN p.status <> 'inactive' THEN NULL
+              WHEN EXISTS (
+                SELECT 1 FROM audit_log a
+                 WHERE a.entity_type = 'public_health_participant' AND a.entity_id = p.id::text
+                   AND (a.action = 'public_health.participant.deactivated'
+                     OR (a.action = 'public_health.participant.updated' AND a.after->>'status' = 'inactive'))
+              ) THEN 'deactivated'
+              WHEN EXISTS (
+                SELECT 1 FROM audit_log a
+                 WHERE a.actor_id = p.created_by AND a.created_at = p.created_at
+                   AND a.action = 'public_health.participants.imported' AND a.metadata->>'source' = 'excel'
+                   AND a.metadata->>'inactive' <> '0'
+              ) THEN 'older_excel_import'
+              ELSE 'not_recorded'
+            END AS inactive_reason,
             ${TODAY_SQL} AS today
        FROM public_health_participants p
        LEFT JOIN department_profiles dp ON dp.id = p.department_profile_id

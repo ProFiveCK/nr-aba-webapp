@@ -93,6 +93,7 @@ export interface PublicHealthParticipant {
   bank_ready: boolean;
   village?: string | null;
   status: 'active' | 'inactive';
+  inactive_reason?: 'deactivated' | 'older_excel_import' | 'not_recorded' | null;
   external_ref?: string | null;
   date_of_birth?: string | null;
   sex?: 'female' | 'male' | null;

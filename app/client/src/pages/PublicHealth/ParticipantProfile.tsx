@@ -9,7 +9,7 @@ import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../com
 import { formatDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
-  LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, money, phaseText, portalLink, useFitForDutyAccess,
+  LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveParticipantDetails, money, phaseText, portalLink, useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
@@ -119,6 +119,7 @@ export function ParticipantProfile() {
 
   const age = ageFrom(record.date_of_birth);
   const phase = record.phase;
+  const inactive = inactiveParticipantDetails(record, isManager);
 
   return (
     <div className="space-y-5">
@@ -163,8 +164,10 @@ export function ParticipantProfile() {
           action={isManager && <button onClick={() => setDialog('level')} className="toolbar-button wellness-primary">Move to {record.ready_level}</button>}
         />
       )}
-      {record.status !== 'active' && (
-        <Banner tone="neutral" title="Inactive — not in pay runs" action={isManager && <button onClick={() => setActive(true)} className="toolbar-button">Reactivate</button>} />
+      {inactive && (
+        <Banner tone="neutral" title={`Inactive · ${inactive.reason}`}
+          detail={inactive.missing ? `Missing ${inactive.missing}` : undefined}
+          action={isManager && <button onClick={() => setActive(true)} className="toolbar-button">Reactivate</button>} />
       )}
       {record.status === 'active' && record.not_attending && (
         <Banner tone="warn" icon={<AlertTriangle size={20} aria-hidden="true" />} title="No attendance in the last 2 weeks" />
@@ -381,10 +384,11 @@ function SectionHead({ title, detail, action }: { title: string; detail?: string
   );
 }
 
-function Banner({ tone, icon, title, action }: {
+function Banner({ tone, icon, title, detail, action }: {
   tone: 'good' | 'warn' | 'bad' | 'neutral';
   icon?: ReactNode;
   title: string;
+  detail?: string;
   action?: ReactNode;
 }) {
   const tones = {
@@ -397,7 +401,10 @@ function Banner({ tone, icon, title, action }: {
     <div role="status" className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${tones[tone]}`}>
       <div className="flex items-center gap-3">
         {icon && <span className="shrink-0">{icon}</span>}
-        <p className="font-semibold">{title}</p>
+        <div>
+          <p className="font-semibold">{title}</p>
+          {detail && <p className="mt-0.5 text-sm">{detail}</p>}
+        </div>
       </div>
       {action && <div className="shrink-0">{action}</div>}
     </div>

@@ -61,7 +61,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
       const record = participant
         ? await apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${participant.id}`, payload)
         : await apiClient.post<PublicHealthParticipantRecord>('/public-health/participants', { ...payload, level });
-      addToast(participant ? 'Participant details saved.' : `${record.full_name} registered at ${record.current_level}.`, 'success');
+      addToast(participant ? 'Participant details saved.' : `${record.full_name} registered as ${record.status} at ${record.current_level}.`, 'success');
       onSaved(record);
       onClose();
     } catch (err) {

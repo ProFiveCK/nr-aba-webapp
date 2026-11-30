@@ -253,10 +253,10 @@ router.post(
       if (byCard) {
         const code = readCardCode(req.body.card);
         if (!code) throw badRequest('This is not a Fit for Duty card.');
-        ({ rows: [participant] } = await client.query('SELECT id, full_name, status FROM public_health_participants WHERE card_code = $1', [code]));
+        ({ rows: [participant] } = await client.query('SELECT id, full_name, status FROM public_health_participants WHERE card_code = $1 FOR KEY SHARE', [code]));
         if (!participant) throw notFound('Card not recognised. It may have been replaced.');
       } else {
-        ({ rows: [participant] } = await client.query('SELECT id, full_name, status FROM public_health_participants WHERE id = $1', [req.body.participant_id]));
+        ({ rows: [participant] } = await client.query('SELECT id, full_name, status FROM public_health_participants WHERE id = $1 FOR KEY SHARE', [req.body.participant_id]));
         if (!participant) throw notFound('Participant not found.');
       }
       if (participant.status !== 'active') throw badRequest(`${participant.full_name} is inactive.`);

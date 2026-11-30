@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, ArrowLeft, CreditCard, Pencil, Printer, RefreshCw, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
@@ -27,6 +27,7 @@ type Dialog = 'level' | 'edit';
  */
 export function ParticipantProfile() {
   const { id = '' } = useParams();
+  const navigate = useNavigate();
   const { addToast } = useToast();
   const { confirm } = useConfirm();
   const { isManager } = useFitForDutyAccess();
@@ -35,6 +36,7 @@ export function ParticipantProfile() {
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [issued, setIssued] = useState<PublicHealthPortalIssue | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     setError('');
@@ -80,6 +82,25 @@ export function ParticipantProfile() {
         : apiClient.delete(`/public-health/participants/${record.id}`)),
       active ? `${record.full_name} reactivated.` : `${record.full_name} deactivated.`
     );
+  };
+  const deleteParticipant = async () => {
+    const confirmed = await confirm({
+      title: 'Delete participant?',
+      message: `Permanently delete ${record.full_name} (${record.participant_code})? Deletion is only available for participants without attendance or pay-run entries.`,
+      confirmLabel: 'Delete participant',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    setDeleting(true);
+    try {
+      await apiClient.delete(`/public-health/participants/${record.id}/registration`);
+      addToast('Participant deleted.', 'success');
+      navigate('/fit-for-duty/participants', { replace: true });
+    } catch (err) {
+      addToast((err as Error)?.message || 'The participant could not be deleted.', 'error');
+    } finally {
+      setDeleting(false);
+    }
   };
   const reissue = async () => {
     if (!(await confirm({ title: 'Replace card?', message: `${record.full_name} gets a new card code. The old card stops working.`, confirmLabel: 'Replace card', tone: 'danger' }))) return;
@@ -271,10 +292,13 @@ export function ParticipantProfile() {
               )}
             </dl>
             {isManager && (
-              <div className="mt-4 border-t border-gray-100 pt-3">
+              <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-gray-100 pt-3">
                 {record.status === 'active'
                   ? <button onClick={() => setActive(false)} className="text-xs font-semibold text-rose-700 hover:underline">Deactivate participant</button>
                   : <button onClick={() => setActive(true)} className="text-xs font-semibold text-brand hover:underline">Reactivate participant</button>}
+                <button onClick={deleteParticipant} disabled={deleting} className="text-xs font-semibold text-rose-700 hover:underline disabled:opacity-50">
+                  {deleting ? 'Deleting…' : 'Delete participant'}
+                </button>
               </div>
             )}
           </section>

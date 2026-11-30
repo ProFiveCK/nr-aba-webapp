@@ -76,6 +76,35 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       'no participant is left behind without a level');
   });
 
+  test('only managers can permanently delete a participant without attendance or pay-run entries', async () => {
+    const id = await addParticipant('Test Registration');
+    const path = `/participants/${id}/registration`;
+    const staff = await createAccount(pool, 'ph-delete-staff@test', {
+      role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
+    });
+    assert.equal((await app.call('DELETE', `/api/public-health${path}`, { token: staff.token })).status, 403);
+    assert.equal((await call('DELETE', `/participants/${id}`)).status, 204);
+    const before = (await call('GET', `/participants/${id}`)).json;
+    assert.equal(before.status, 'inactive');
+
+    assert.equal((await call('DELETE', path)).status, 204);
+    assert.equal((await call('GET', `/participants/${id}`)).status, 404);
+    assert.equal((await call('DELETE', path)).status, 404);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participant_levels WHERE participant_id = $1', [id]), 0);
+    const audit = await lastAudit(pool, 'public_health.participant.deleted', id);
+    assert.deepEqual(audit.metadata, { participant_code: before.participant_code });
+  });
+
+  test('a participant deletion rolls back if its audit entry fails', async () => {
+    const id = await addParticipant('Atomic Delete');
+    const restore = await refuseInserts('audit_log');
+    try {
+      assert.equal((await call('DELETE', `/participants/${id}/registration`)).status, 500);
+    } finally { await restore(); }
+    assert.equal((await call('GET', `/participants/${id}`)).status, 200);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participant_levels WHERE participant_id = $1', [id]), 1);
+  });
+
   test('an import adds everyone, skipping blank names and references already on file', async () => {
     await call('POST', '/participants', { full_name: 'Already Here', external_ref: 'REF-1' });
     const res = await call('POST', '/participants/import', {
@@ -264,6 +293,15 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(response.status, 201);
     return response.json;
   }
+
+  test('participant deletion preserves a pay-run entry even when the run is a draft', async () => {
+    const id = await addParticipant('Pay Run Registration');
+    const run = await createPayRun('2026-11-20');
+    const result = await call('DELETE', `/participants/${id}/registration`);
+    assert.equal(result.status, 409);
+    assert.match(result.json.message, /pay-run entry/);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_period_entries WHERE period_id = $1 AND participant_id = $2', [run.id, id]), 1);
+  });
 
   test('single and bulk deletion remove draft schedules, preserve participants, and audit each deletion', async () => {
     await addParticipant('Pay Run Participant');

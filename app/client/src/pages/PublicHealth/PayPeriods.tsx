@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api';
 import { useAuth } from '../../contexts/useAuth';
 import { useToast } from '../../contexts/useToast';
+import { useConfirm } from '../../contexts/useConfirm';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
 import { buildAbaFile } from '../../lib/generator-utils';
 import { formatBatchCode, toBase64 } from '../../lib/utils';
@@ -29,6 +30,7 @@ const LEVELS = ['LV0', 'LV1', 'LV2', 'LV3'];
 export function PayPeriods() {
   const { user } = useAuth();
   const { addToast } = useToast();
+  const { confirm } = useConfirm();
   const [periods, setPeriods] = useState<PublicHealthPayPeriod[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -40,6 +42,8 @@ export function PayPeriods() {
   const [generating, setGenerating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [reopening, setReopening] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [checkedDraftIds, setCheckedDraftIds] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [paidDate, setPaidDate] = useState('');
 
@@ -66,6 +70,7 @@ export function PayPeriods() {
     setDirty(false);
     try {
       const detail = await apiClient.get<PublicHealthPayPeriod & { entries: PublicHealthPeriodEntry[] }>(`/public-health/pay-periods/${period.id}`);
+      setSelected((current) => current?.id === period.id ? detail : current);
       setEntries(detail.entries || []);
     } catch (err) {
       addToast((err as Error)?.message || 'Failed to load pay period.', 'error');
@@ -214,6 +219,42 @@ export function PayPeriods() {
     }
   };
 
+  const deletable = periods.filter((period) => period.can_delete === true);
+  const checkedDrafts = deletable.filter((period) => checkedDraftIds.includes(period.id));
+  const allDraftsChecked = deletable.length > 0 && checkedDrafts.length === deletable.length;
+
+  const checkDraft = (id: string, checked: boolean) => {
+    setCheckedDraftIds((current) => checked ? [...current, id] : current.filter((value) => value !== id));
+  };
+
+  const deleteDrafts = async (drafts: PublicHealthPayPeriod[]) => {
+    if (!drafts.length || drafts.length > 300) return;
+    const single = drafts.length === 1;
+    const confirmed = await confirm({
+      title: single ? 'Delete draft pay run?' : `Delete ${drafts.length} draft pay runs?`,
+      message: single
+        ? `Permanently delete the draft for ${drafts[0].paid_date} and its allowance schedule?`
+        : 'Permanently delete the selected drafts and their allowance schedules?',
+      confirmLabel: single ? 'Delete draft' : 'Delete drafts',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    setDeleting(true);
+    try {
+      const { deleted } = await apiClient.post<{ deleted: number }>('/public-health/pay-periods/bulk-delete', {
+        period_ids: drafts.map((draft) => draft.id),
+      });
+      setSelected(null);
+      setCheckedDraftIds([]);
+      addToast(deleted === 1 ? 'Draft pay run deleted.' : `${deleted} draft pay runs deleted.`, 'success');
+    } catch (err) {
+      addToast((err as Error)?.message || 'The draft pay runs could not be deleted.', 'error');
+    } finally {
+      await loadPeriods();
+      setDeleting(false);
+    }
+  };
+
   if (selected) {
     const activeEntries = entries.filter((e) => e.active && Number(e.amount) > 0);
     const activeCount = activeEntries.length;
@@ -257,11 +298,15 @@ export function PayPeriods() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <button onClick={() => setSelected(null)} className="toolbar-button">Back</button>
-              <button onClick={saveEntries} disabled={!dirty || saving} className="toolbar-button">Save changes</button>
-              {isDraft && <button onClick={refreshAmounts} disabled={refreshing} className="toolbar-button">{refreshing ? 'Updating…' : 'Update amounts'}</button>}
+              <button onClick={() => setSelected(null)} disabled={deleting} className="toolbar-button">Back</button>
+              {selected.can_delete && (
+                <button onClick={() => void deleteDrafts([selected])} className="toolbar-button text-rose-700"
+                  disabled={deleting || detailLoading || generating || refreshing || saving}>Delete draft</button>
+              )}
+              <button onClick={saveEntries} disabled={!isDraft || !dirty || saving || deleting} className="toolbar-button">Save changes</button>
+              {isDraft && <button onClick={refreshAmounts} disabled={refreshing || deleting} className="toolbar-button">{refreshing ? 'Updating…' : 'Update amounts'}</button>}
               <button onClick={handlePrintSummary} className="toolbar-button">Print Summary</button>
-              <button onClick={generateAba} disabled={generating || selected.status !== 'draft'} className="toolbar-button wellness-primary">
+              <button onClick={generateAba} disabled={!isDraft || generating || deleting} className="toolbar-button wellness-primary">
                 {generating ? 'Generating…' : 'Generate ABA'}
               </button>
             </div>
@@ -365,7 +410,7 @@ export function PayPeriods() {
                               type="checkbox"
                               checked={e.active}
                               onChange={() => toggleActive(e.id)}
-                              disabled={isLv0}
+                              disabled={!isDraft || isLv0 || deleting}
                               title={isLv0 ? 'LV0 participants cannot be paid' : undefined}
                               className="h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-40"
                             />
@@ -417,11 +462,26 @@ export function PayPeriods() {
             <div className="wellness-stat"><div className="wellness-stat-label">Rejected</div><div className={`wellness-stat-value ${periods.some((p) => runStatus(p).label === 'Rejected') ? 'text-rose-700' : 'text-gray-700'}`}>{periods.filter((p) => runStatus(p).label === 'Rejected').length}</div></div>
           </div>
         )}
+        {!loading && deletable.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+              <input type="checkbox" checked={allDraftsChecked} disabled={deleting || deletable.length > 300}
+                onChange={(e) => setCheckedDraftIds(e.target.checked ? deletable.map(({ id }) => id) : [])} />
+              Select all deletable drafts
+            </label>
+            <button onClick={() => void deleteDrafts(checkedDrafts)}
+              disabled={!checkedDrafts.length || checkedDrafts.length > 300 || deleting} className="toolbar-button text-rose-700">
+              {checkedDrafts.length ? `Delete selected (${checkedDrafts.length})` : 'Delete selected'}
+            </button>
+            {deletable.length > 300 && <p className="w-full text-xs text-gray-600">Select up to 300 drafts at a time.</p>}
+          </div>
+        )}
         <div className="data-table-wrap mt-4 hidden sm:block">
           <div className="data-table-scroll">
             <table className="data-table">
               <thead>
                 <tr>
+                  <th className="px-3 py-2"><span className="sr-only">Select draft</span></th>
                   <th className="px-3 py-2">Paid Date</th>
                   <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2">Active</th>
@@ -430,19 +490,24 @@ export function PayPeriods() {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={4}><LoadingState label="Loading pay runs…" /></td></tr>
+                  <tr><td colSpan={5}><LoadingState label="Loading pay runs…" /></td></tr>
                 ) : periods.length === 0 ? (
-                  <tr><td colSpan={4}><EmptyState title="No pay runs yet." detail="Create your first pay run to begin." /></td></tr>
+                  <tr><td colSpan={5}><EmptyState title="No pay runs yet." detail="Create your first pay run to begin." /></td></tr>
                 ) : (
                   periods.map((p) => (
                     <tr key={p.id}>
+                      <td className="px-3 py-2">
+                        {p.can_delete && <input type="checkbox" aria-label={`Select draft for ${p.paid_date}`}
+                          checked={checkedDraftIds.includes(p.id)} disabled={deleting}
+                          onChange={(e) => checkDraft(p.id, e.target.checked)} />}
+                      </td>
                       <td className="px-3 py-2 font-medium text-gray-900">{p.paid_date}</td>
                       <td className="px-3 py-2">
                         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${runStatus(p).className}`}>{runStatus(p).label}</span>
                       </td>
                       <td className="px-3 py-2">{p.active_count ?? 0}/{p.entry_count ?? 0}</td>
                       <td className="px-3 py-2 text-right">
-                        <button onClick={() => openPeriod(p)} className="wellness-row-action">Open run</button>
+                        <button onClick={() => openPeriod(p)} disabled={deleting} className="wellness-row-action">Open run</button>
                       </td>
                     </tr>
                   ))
@@ -461,8 +526,15 @@ export function PayPeriods() {
                 <span className={`rounded-full px-2 py-1 text-xs font-semibold ${runStatus(p).className}`}>{runStatus(p).label}</span>
               </div>
               <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3">
-                <span className="text-sm text-gray-600">{p.active_count ?? 0} of {p.entry_count ?? 0} included</span>
-                <button onClick={() => openPeriod(p)} className="wellness-row-action">Open run</button>
+                {p.can_delete && (
+                  <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                    <input type="checkbox" checked={checkedDraftIds.includes(p.id)} disabled={deleting}
+                      aria-label={`Select draft for ${p.paid_date}`} onChange={(e) => checkDraft(p.id, e.target.checked)} />
+                    Select draft
+                  </label>
+                )}
+                {!p.can_delete && <span className="text-sm text-gray-600">{p.active_count ?? 0} of {p.entry_count ?? 0} included</span>}
+                <button onClick={() => openPeriod(p)} disabled={deleting} className="wellness-row-action">Open run</button>
               </div>
             </article>
           ))}

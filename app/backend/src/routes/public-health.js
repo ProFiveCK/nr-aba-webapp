@@ -151,6 +151,14 @@ async function writeEntries(client, period, overrides = new Map()) {
   return rowCount;
 }
 
+// A reopened run can be a draft but still have ABA history. That includes
+// archived and soft-deleted submissions, which remain part of the audit trail.
+const PERIOD_CAN_DELETE_SQL = `
+  p.status = 'draft' AND p.aba_batch_id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM combined_batch_archives ba
+     WHERE ba.workflow_type = 'public_health' AND lower(ba.transactions->>'period_id') = p.id::text
+  )`;
+
 /**
  * Pay runs with the review of their latest ABA batch. The batch records the
  * pay run it was generated from (metadata.period_id), so the review result is
@@ -158,7 +166,7 @@ async function writeEntries(client, period, overrides = new Map()) {
  * disagree.
  */
 const PERIOD_SQL = `
-  SELECT p.*,
+  SELECT p.*, (${PERIOD_CAN_DELETE_SQL}) AS can_delete,
          (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id) AS entry_count,
          (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id AND e.active) AS active_count,
          b.code AS batch_code, b.stage AS review_stage, b.stage_updated_at AS reviewed_at, b.review_comments
@@ -388,11 +396,9 @@ router.post(
     body('participants.*.full_name').isLength({ max: 200 }),
     body('participants.*.date_of_birth').isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
     body('participants.*.enrolled_on').isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
-    body('participants.*.consent_on').optional({ nullable: true }).isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
     body('participants.*.department_profile_id').isString().bail().isUUID(),
     body('participants.*.bank_account').optional({ nullable: true }).isString().matches(/^\d{5,9}$/),
     body('participants.*.level').optional({ nullable: true }).isString().bail().isIn(PUBLIC_HEALTH_TIERS),
-    body('participants.*.status').optional().isString(),
   ],
   async (req, res) => {
     const errors = validationResult(req);
@@ -407,12 +413,8 @@ router.post(
     const items = req.body.participants;
     const { rows: [{ today }] } = await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today");
     for (const item of items) {
-      if (!excelImportName(item.full_name) || item.date_of_birth > item.enrolled_on || item.enrolled_on > today
-        || (item.consent_on && (item.consent_on > today || item.consent_on < item.date_of_birth))) {
+      if (!excelImportName(item.full_name) || item.date_of_birth > item.enrolled_on || item.enrolled_on > today) {
         throw new ServiceError(422, `Row ${item.row}: check the name and registration dates.`);
-      }
-      if (item.status === 'active' && (!item.level || !item.consent_on)) {
-        throw new ServiceError(422, `Row ${item.row}: a starting level and signed consent date are required to activate.`);
       }
       if (Boolean(item.bank_bsb) !== Boolean(item.bank_account)) {
         throw new ServiceError(422, `Row ${item.row}: enter both the BSB and account number.`);
@@ -434,7 +436,6 @@ router.post(
         [items.map((item) => item.department_profile_id)]);
       const departmentIds = new Set(departments.map(({ id }) => id));
       let created = 0;
-      let inactive = 0;
       const skippedRows = [];
       for (const item of items) {
         const name = excelImportName(item.full_name);
@@ -446,10 +447,10 @@ router.post(
         if (!departmentIds.has(item.department_profile_id)) {
           throw new ServiceError(422, `Row ${item.row}: choose a department from the list.`);
         }
-        const status = item.status || 'inactive';
         const { external_ref: _reference, ...fields } = participantFields(item);
         const added = await insertParticipant(client, {
-          ...fields, status, bank_account_enc: encryptSecret(item.bank_account || null), created_by: req.user.id,
+          ...fields, status: 'active', consent_on: today,
+          bank_account_enc: encryptSecret(item.bank_account || null), created_by: req.user.id,
         });
         await client.query(
           `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
@@ -459,7 +460,6 @@ router.post(
         dates.add(item.date_of_birth);
         identities.set(name, dates);
         created += 1;
-        if (status === 'inactive') inactive += 1;
       }
 
       if (created) await recordAudit({
@@ -467,12 +467,58 @@ router.post(
         actor: req.user,
         action: 'public_health.participants.imported',
         entityType: 'public_health_participant',
-        metadata: { source: 'excel', created, inactive, skipped: skippedRows.length },
+        metadata: { source: 'excel', created, inactive: 0, skipped: skippedRows.length },
       });
-      return { created, inactive, skippedRows };
+      return { created, inactive: 0, skippedRows };
     });
 
     res.status(201).json(result);
+  }
+);
+
+router.post(
+  '/participants/bulk-activate',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [
+    body('participant_ids').isArray({ min: 1, max: 300 }).withMessage('Select between 1 and 300 participants.'),
+    body('participant_ids.*').isString().bail().isUUID(),
+  ],
+  async (req, res) => {
+    if (!validationResult(req).isEmpty()) {
+      return res.status(422).json({ message: 'Select between 1 and 300 valid participants.' });
+    }
+    const ids = [...new Set(req.body.participant_ids.map((id) => id.toLowerCase()))];
+    const activated = await withTransaction(pool, async (client) => {
+      // Excel registration and its batch audit used the same transaction
+      // timestamp. For older imports, that identifies their actual import day.
+      const { rows } = await client.query(
+        `UPDATE public_health_participants p
+            SET status = 'active', updated_at = NOW(),
+                consent_on = COALESCE(p.consent_on, (
+                  SELECT (a.created_at AT TIME ZONE 'Pacific/Nauru')::date
+                    FROM audit_log a
+                   WHERE a.actor_id = p.created_by AND a.created_at = p.created_at
+                     AND a.action = 'public_health.participants.imported'
+                     AND a.metadata->>'source' = 'excel'
+                   LIMIT 1
+                ))
+          WHERE p.id = ANY($1::uuid[]) AND p.status = 'inactive'
+          RETURNING p.id`,
+        [ids]
+      );
+      if (rows.length) await recordAudit({
+        client,
+        actor: req.user,
+        action: 'public_health.participants.bulk_activated',
+        entityType: 'public_health_participant',
+        before: { status: 'inactive' },
+        after: { status: 'active' },
+        metadata: { participant_ids: rows.map(({ id }) => id) },
+      });
+      return rows.length;
+    });
+
+    res.json({ activated, skipped: ids.length - activated });
   }
 );
 
@@ -651,6 +697,45 @@ router.post(
       console.error('Failed to create public health pay period', err);
       res.status(500).json({ message: 'Failed to create pay period.' });
     }
+  }
+);
+
+router.post(
+  '/pay-periods/bulk-delete',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [body('period_ids').isArray({ min: 1, max: 300 }), body('period_ids.*').isString().bail().isUUID()],
+  async (req, res) => {
+    if (!validationResult(req).isEmpty()) {
+      return res.status(422).json({ message: 'Select between 1 and 300 valid draft pay runs.' });
+    }
+    const ids = [...new Set(req.body.period_ids.map((id) => id.toLowerCase()))];
+    await withTransaction(pool, async (client) => {
+      // ABA submission also locks its pay run. Check for history in a fresh
+      // statement after locking, so an ABA committed during the wait is seen.
+      const locked = await client.query(
+        'SELECT id FROM public_health_pay_periods WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [ids]
+      );
+      if (locked.rowCount !== ids.length) throw new ServiceError(409, 'A selected pay run is unavailable. Refresh the list and try again.');
+      const { rows: periods } = await client.query(
+        `SELECT p.id, p.paid_date, (${PERIOD_CAN_DELETE_SQL}) AS can_delete
+           FROM public_health_pay_periods p WHERE p.id = ANY($1::uuid[])`, [ids]
+      );
+      if (periods.some((period) => !period.can_delete)) {
+        throw new ServiceError(409, 'Only draft pay runs without an ABA submission can be deleted.');
+      }
+      await client.query('DELETE FROM public_health_pay_periods WHERE id = ANY($1::uuid[])', [ids]);
+      for (const period of periods) {
+        await recordAudit({
+          client,
+          actor: req.user,
+          action: 'public_health.period.deleted',
+          entityType: 'public_health_pay_period',
+          entityId: period.id,
+          before: { status: 'draft', paid_date: period.paid_date },
+        });
+      }
+    });
+    res.json({ deleted: ids.length });
   }
 );
 

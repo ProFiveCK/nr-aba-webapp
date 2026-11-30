@@ -15,6 +15,7 @@ import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
 import { ParticipantImport } from './ParticipantImport';
+import { ParticipantBulkActivation } from './ParticipantBulkActivation';
 import { LevelForm } from './LevelForm';
 import { printCards } from './printing';
 import type { PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
@@ -63,6 +64,7 @@ export function Participants() {
   const { sort, toggle } = useTableSort<SortKey>({ key: 'full_name', direction: 'asc' });
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [activating, setActivating] = useState(false);
   const [levelFor, setLevelFor] = useState<PublicHealthParticipant | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -83,6 +85,7 @@ export function Participants() {
   }, []);
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
+  const inactive = participants.filter((p) => p.status === 'inactive');
   const counts = useMemo(() => ({
     ready: active.filter((p) => matchesFocus(p, 'ready')).length,
     away: active.filter((p) => matchesFocus(p, 'away')).length,
@@ -180,6 +183,10 @@ export function Participants() {
             <button onClick={() => printCards(filtered.filter((p) => p.status === 'active'))} className="toolbar-button" disabled={!filtered.some((p) => p.status === 'active')}>Print cards</button>
             {isManager && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
             {isManager && <button onClick={() => setImporting(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Import Excel</button>}
+            {isManager && (
+              <button onClick={() => setActivating(true)} className="toolbar-button"
+                disabled={loading || !inactive.length} title={!inactive.length ? 'No inactive participants' : undefined}>Bulk activate</button>
+            )}
             {isManager && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Register participant</button>}
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
           </div>
@@ -314,9 +321,18 @@ export function Participants() {
       {importing && isManager && (
         <ParticipantImport participants={participants} onClose={() => setImporting(false)} onImported={(result) => {
           setImporting(false);
-          if (result.inactive) setStatusFilter(result.inactive === result.created ? 'inactive' : 'all');
+          if (result.created) setStatusFilter('active');
           const skipped = result.skippedRows.length ? ` Possible matches skipped on rows ${result.skippedRows.join(', ')}.` : '';
-          addToast(`Imported ${result.created} participant(s), including ${result.inactive} inactive.${skipped}`, 'success');
+          addToast(`Imported ${result.created} active participant(s).${skipped}`, 'success');
+          void load();
+        }} />
+      )}
+      {activating && isManager && (
+        <ParticipantBulkActivation participants={inactive} onClose={() => setActivating(false)} onActivated={(result) => {
+          setActivating(false);
+          if (result.activated) setStatusFilter('active');
+          const skipped = result.skipped ? ` ${result.skipped} already active or unavailable.` : '';
+          addToast(`Activated ${result.activated} participant(s).${skipped}`, 'success');
           void load();
         }} />
       )}

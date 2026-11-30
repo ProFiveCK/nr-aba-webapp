@@ -375,6 +375,23 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal((await officerCall('PUT', '/settings', { department_code: '' })).json.department_code, null, 'clearing it');
   });
 
+  test('the programme funding reference is editable only by officers and must fit the debit line', async () => {
+    assert.equal((await staffCall('PUT', '/settings', { funding_account_reference: 'REF' })).status, 403);
+    assert.equal((await officerCall('PUT', '/settings', { funding_account_reference: 'X'.repeat(19) })).status, 422);
+    assert.equal((await officerCall('PUT', '/settings', { funding_account_reference: 'FÍT FOR DUTY' })).status, 422);
+    try {
+      const previous = (await officerCall('GET', '/settings')).json;
+      const saved = await officerCall('PUT', '/settings', { funding_account_reference: '  FIT4DUTY-HEALTH  ' });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.json.funding_account_reference, 'FIT4DUTY-HEALTH');
+      assert.equal(saved.json.department_code, previous.department_code);
+      assert.equal(saved.json.phase_weeks, previous.phase_weeks);
+      assert.equal((await officerCall('GET', '/settings')).json.funding_account_reference, 'FIT4DUTY-HEALTH');
+    } finally {
+      assert.equal((await officerCall('PUT', '/settings', { funding_account_reference: null })).json.funding_account_reference, null);
+    }
+  });
+
   test('the health records are gone, and the audit log keeps no health values', async () => {
     const { rows: [gone] } = await pool.query(`SELECT to_regclass('public_health_kpis') AS kpis, to_regclass('public_health_assessments') AS checks,
       to_regclass('public_health_goals') AS goals,

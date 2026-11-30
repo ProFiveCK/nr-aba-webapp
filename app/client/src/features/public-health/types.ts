@@ -212,6 +212,7 @@ export interface PublicHealthSettings {
   /** A completed phase with this share of the points on offer earns the next level. */
   phase_weeks: number;
   attendance_percent: number;
+  funding_account_reference: string | null;
   updated_at?: string | null;
 }
 

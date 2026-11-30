@@ -1300,7 +1300,9 @@ export async function initSchema() {
     await client.query(`
       ALTER TABLE public_health_settings
         ADD COLUMN IF NOT EXISTS phase_weeks SMALLINT NOT NULL DEFAULT 12 CHECK (phase_weeks BETWEEN 1 AND 104),
-        ADD COLUMN IF NOT EXISTS attendance_percent SMALLINT NOT NULL DEFAULT 100 CHECK (attendance_percent BETWEEN 1 AND 100)
+        ADD COLUMN IF NOT EXISTS attendance_percent SMALLINT NOT NULL DEFAULT 100 CHECK (attendance_percent BETWEEN 1 AND 100),
+        ADD COLUMN IF NOT EXISTS funding_account_reference TEXT
+          CHECK (funding_account_reference ~ '^[ -~]{1,18}$' AND btrim(funding_account_reference) <> '')
     `);
     await client.query('INSERT INTO public_health_settings (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING');
 

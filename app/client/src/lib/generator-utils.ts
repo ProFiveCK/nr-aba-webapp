@@ -261,7 +261,7 @@ export function buildAbaFile(headerData: HeaderData, transactions: Transaction[]
     const b_code2 = '13';
     const b_amt10 = U.padL(String(balCents), 10);
     const b_name32 = U.padR((headerData.balance_title || '').slice(0, 32), 32);
-    const b_lodg18 = U.padR(`${(headerData.desc || '').slice(0, 12)}-${proc}`.slice(0, 18), 18);
+    const b_lodg18 = U.padR(headerData.balance_lodgement_ref?.trim() || `${(headerData.desc || '').slice(0, 12)}-${proc}`.slice(0, 18), 18);
     const b_trbsb7 = (headerData.trace_bsb || '').padEnd(7, ' ').slice(0, 7);
     const b_tracct9 = U.padL(U.digitsOnly(headerData.trace_acct || ''), 9, ' ');
     const b_remit16 = U.padR((headerData.remitter || '').slice(0, 16), 16);

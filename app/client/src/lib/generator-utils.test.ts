@@ -95,6 +95,16 @@ describe('buildAbaFile: record layouts (hand-checked)', () => {
         );
     });
 
+    it('writes a custom funding reference only on the balancing debit', () => {
+        const [header, credit, debit, control] = lines(buildAbaFile(
+            { ...HEADER, balance_lodgement_ref: 'FIT4DUTY-HEALTH' }, [tx()]
+        ));
+        expect(header).toBe(t0);
+        expect(credit).toBe(t1);
+        expect(control).toBe(t7);
+        expect(debit).toBe(bal.slice(0, 62) + 'FIT4DUTY-HEALTH'.padEnd(18) + bal.slice(80));
+    });
+
     it('type 7 trailer: net 0, credits = debits, count includes the balancing line', () => {
         expect(t7).toBe(
             '7' + '999-999' + sp(12) +

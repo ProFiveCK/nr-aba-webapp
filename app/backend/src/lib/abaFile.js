@@ -15,7 +15,7 @@
 import { badRequest } from './serviceError.js';
 
 const RECORD_LENGTH = 120;
-const DEBIT_CODE = '13';
+export const DEBIT_CODE = '13';
 const CREDIT_CODES = new Set(['50', '51', '52', '53', '54', '55', '56', '57']);
 
 function splitRecords(text) {
@@ -93,11 +93,11 @@ const splice = (record, start, end, value) => record.slice(0, start) + pad(value
 /**
  * Returns a copy of the file with a new processing date and, optionally, a
  * new description and remitter. Nothing else changes: payees, accounts and
- * amounts are carried over byte for byte. The balancing debit's lodgement
- * reference is "<desc>-<date>", so it follows the new values, as it does when
- * the browser builds the file.
+ * amounts are carried over byte for byte. The default balancing debit
+ * reference follows the description and date. A custom reference saved
+ * with the batch is kept as originally written.
  */
-export function amendValueDate(buffer, { proc, desc, remitter }) {
+export function amendValueDate(buffer, { proc, desc, remitter, preserveDebitReference = false }) {
   if (!/^\d{6}$/.test(proc)) throw badRequest('Processing date must be DDMMYY (6 digits).');
   const text = Buffer.from(buffer).toString('utf8');
   parseAbaFile(buffer);
@@ -113,7 +113,7 @@ export function amendValueDate(buffer, { proc, desc, remitter }) {
   for (let i = 1; i < records.length - 1; i++) {
     let record = records[i];
     if (typeof remitter === 'string') record = splice(record, 96, 112, remitter);
-    if (record.slice(18, 20) === DEBIT_CODE) record = splice(record, 62, 80, `${newDesc}-${proc}`);
+    if (!preserveDebitReference && record.slice(18, 20) === DEBIT_CODE) record = splice(record, 62, 80, `${newDesc}-${proc}`);
     records[i] = record;
   }
   return Buffer.from(records.join(eol) + eol, 'utf8');

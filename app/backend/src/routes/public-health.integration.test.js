@@ -9,7 +9,8 @@
 import assert from 'node:assert/strict';
 import test, { after, before, beforeEach, describe } from 'node:test';
 import { connectTestDatabase, skipWithoutDatabase } from '../test-support/database.js';
-import { createAccount, prepareRoutes, startApp } from '../test-support/http.js';
+import { createAccount, lastAudit, prepareRoutes, startApp } from '../test-support/http.js';
+import { abaFile } from '../test-support/aba.js';
 
 describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => {
   let pool;
@@ -29,6 +30,8 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   }
 
   async function reset() {
+    await pool.query("DELETE FROM batch_archives WHERE transactions->>'fit4d_delete_test' = 'true'");
+    await pool.query("DELETE FROM batch_archives_history WHERE transactions->>'fit4d_delete_test' = 'true'");
     await pool.query('DELETE FROM public_health_pay_periods');
     await pool.query('DELETE FROM public_health_participants');
   }
@@ -44,7 +47,8 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     pool = await connectTestDatabase();
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
-    app = await startApp({ '/api/public-health': router });
+    const { default: batchesRouter } = await import('./batches.js');
+    app = await startApp({ '/api/public-health': router, '/api': batchesRouter });
     manager = await createAccount(pool, 'ph-manager@test', {
       role: 'public_health',
       capabilities: ['public_health_access', 'public_health_manage'],
@@ -95,7 +99,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     department_profile_id: departmentId, ...fields,
   });
 
-  test('Excel applies registration fields and saves an unconfirmed row as inactive at LV0', async () => {
+  test('Excel registers active participants at LV0 with consent dated on the Nauru import day', async () => {
     const row = excelRow({
       sex: 'female', village: 'District A', phone: '5550123', email: 'alex@example.test', job_title: 'Programme Officer',
       emergency_contact: 'Sam Example 5550124', emergency_contact_name: 'Sam Example', emergency_contact_phone: '5550124',
@@ -103,7 +107,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       external_ref: 'CLINIC-01', health_notes: 'excluded field', participant_no: 1,
     });
     const res = await call('POST', '/participants/excel-import', { participants: [row] });
-    assert.deepEqual([res.status, res.json], [201, { created: 1, inactive: 1, skippedRows: [] }]);
+    assert.deepEqual([res.status, res.json], [201, { created: 1, inactive: 0, skippedRows: [] }]);
     const { rows: [record] } = await pool.query(`
       SELECT p.*, l.level
         FROM public_health_participants p JOIN public_health_participant_levels l ON p.id = l.participant_id
@@ -112,9 +116,9 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       'emergency_contact', 'emergency_contact_name', 'emergency_contact_phone', 'bank_bsb', 'bank_account_name']) {
       assert.equal(record[key], row[key], key);
     }
-    assert.equal(record.status, 'inactive');
+    assert.equal(record.status, 'active');
     assert.equal(record.level, 'LV0');
-    assert.equal(record.consent_on, null);
+    assert.equal(record.consent_on, (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today")).rows[0].today);
     assert.equal(record.external_ref, null);
     assert.match(record.card_code, /^[A-Z0-9]{8}$/);
     assert.match(record.bank_account_enc, /^v1:/);
@@ -123,22 +127,19 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(profile.bank_account, '00012345');
   });
 
-  test('Excel requires consent and a starting level for activation and validates dates before writing', async () => {
-    const row = excelRow({ status: 'active', level: 'LV2' });
-    const incomplete = await call('POST', '/participants/excel-import', { participants: [row] });
-    assert.equal(incomplete.status, 422);
+  test('Excel preserves the starting level and validates workbook dates before writing', async () => {
+    const row = excelRow({ level: 'LV2', status: 'inactive', consent_on: '2026-10-27' });
     const invalid = await call('POST', '/participants/excel-import', {
       participants: [row, excelRow({ row: 4, date_of_birth: '1986-02-31' })],
     });
     assert.equal(invalid.status, 422);
     assert.match(invalid.json.message, /Row 4/);
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 0);
-    const ready = await call('POST', '/participants/excel-import', {
-      participants: [{ ...row, consent_on: '2026-10-27' }],
-    });
+    const ready = await call('POST', '/participants/excel-import', { participants: [row] });
     assert.deepEqual([ready.status, ready.json], [201, { created: 1, inactive: 0, skippedRows: [] }]);
     const [profile] = (await call('GET', '/participants')).json;
-    assert.deepEqual([profile.status, profile.current_level, profile.consent_on], ['active', 'LV2', '2026-10-27']);
+    assert.deepEqual([profile.status, profile.current_level], ['active', 'LV2']);
+    assert.equal(profile.consent_on, (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today")).rows[0].today);
   });
 
   test('Excel skips possible matches and concurrent retries with a blank source reference', async () => {
@@ -173,6 +174,61 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 0);
   });
 
+  test('bulk activation affects only selected inactive participants, preserves levels, and is safe to repeat', async () => {
+    const { rows: [{ id: previousImport }] } = await pool.query(`
+      WITH participant AS (
+        INSERT INTO public_health_participants (full_name, status, created_by, created_at)
+        VALUES ('Older Excel Import', 'inactive', $1, '2026-10-26 16:45:00+00')
+        RETURNING id, created_at
+      ), level_record AS (
+        INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
+        SELECT id, 'LV2', 'import', $1 FROM participant
+      ), import_audit AS (
+        INSERT INTO audit_log (actor_id, action, entity_type, metadata, created_at)
+        SELECT $1, 'public_health.participants.imported', 'public_health_participant',
+               '{"source":"excel","created":1}'::jsonb, created_at FROM participant
+      )
+      SELECT id FROM participant`, [manager.reviewer.id]);
+    const { json: { id: priorConsent } } = await call('POST', '/participants', {
+      full_name: 'Previously Consented', consent_on: '2026-10-11',
+    });
+    const noConsent = await addParticipant('Manual Participant');
+    const notSelected = await addParticipant('Left Inactive');
+    const alreadyActive = await addParticipant('Already Active');
+    for (const id of [priorConsent, noConsent, notSelected]) {
+      assert.equal((await call('DELETE', '/participants/' + id)).status, 204);
+    }
+    const participant_ids = [previousImport, priorConsent, noConsent, alreadyActive, previousImport];
+    const ok = await call('POST', '/participants/bulk-activate', { participant_ids });
+    assert.deepEqual([ok.status, ok.json], [200, { activated: 3, skipped: 1 }]);
+    const retry = await call('POST', '/participants/bulk-activate', { participant_ids });
+    assert.deepEqual([retry.status, retry.json], [200, { activated: 0, skipped: 4 }]);
+    const profiles = new Map((await call('GET', '/participants')).json.map((row) => [row.id, row]));
+    assert.deepEqual([profiles.get(previousImport).status, profiles.get(previousImport).consent_on,
+      profiles.get(previousImport).current_level], ['active', '2026-10-27', 'LV2']);
+    assert.equal(profiles.get(priorConsent).consent_on, '2026-10-11');
+    assert.equal(profiles.get(noConsent).consent_on, null);
+    assert.equal(profiles.get(notSelected).status, 'inactive');
+    const audit = (await pool.query("SELECT metadata FROM audit_log WHERE action = 'public_health.participants.bulk_activated' ORDER BY id DESC LIMIT 1")).rows[0];
+    assert.deepEqual(new Set(audit.metadata.participant_ids), new Set([previousImport, priorConsent, noConsent]));
+  });
+
+  test('bulk activation requires a manager and valid participant IDs', async () => {
+    const attendance = await createAccount(pool, 'ph-bulk-attendance@test', {
+      role: 'public_health',
+      capabilities: ['public_health_access', 'public_health_assess'],
+    });
+    const id = await addParticipant('Remains Inactive');
+    assert.equal((await call('DELETE', '/participants/' + id)).status, 204);
+    const forbidden = await app.call('POST', '/api/public-health/participants/bulk-activate',
+      { token: attendance.token, body: { participant_ids: [id] } });
+    assert.equal(forbidden.status, 403);
+    const invalid = await call('POST', '/participants/bulk-activate', { participant_ids: [id, 'invalid'] });
+    assert.equal(invalid.status, 422);
+    const [participant] = (await call('GET', '/participants')).json;
+    assert.equal(participant.status, 'inactive');
+  });
+
   test('a level change that cannot be recorded leaves the current level open', async () => {
     const id = await addParticipant('Level Change');
     const restore = await refuseInserts('public_health_participant_levels');
@@ -201,6 +257,79 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(
       await count('SELECT count(*)::int AS n FROM public_health_participant_levels WHERE participant_id = $1 AND effective_to IS NULL', [id]),
       1);
+  });
+
+  async function createPayRun(paid_date) {
+    const response = await call('POST', '/pay-periods', { paid_date });
+    assert.equal(response.status, 201);
+    return response.json;
+  }
+
+  test('single and bulk deletion remove draft schedules, preserve participants, and audit each deletion', async () => {
+    await addParticipant('Pay Run Participant');
+    const single = await createPayRun('2026-11-20');
+    const first = await createPayRun('2026-11-21');
+    const second = await createPayRun('2026-11-22');
+    const dates = [single, first, second];
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_period_entries'), 3);
+    assert.ok((await call('GET', '/pay-periods')).json.every((p) => p.can_delete === true));
+    const one = await call('POST', '/pay-periods/bulk-delete', { period_ids: [single.id] });
+    assert.deepEqual([one.status, one.json], [200, { deleted: 1 }]);
+    const batch = await call('POST', '/pay-periods/bulk-delete', { period_ids: [first.id, first.id, second.id] });
+    assert.deepEqual([batch.status, batch.json], [200, { deleted: 2 }]);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_period_entries'), 0);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 1);
+    for (const period of dates) {
+      const audit = await lastAudit(pool, 'public_health.period.deleted', period.id);
+      assert.deepEqual(audit.before, { status: 'draft', paid_date: period.paid_date });
+    }
+  });
+
+  test('bulk deletion is atomic when a selected run is posted or has archived ABA history', async () => {
+    const eligible = await createPayRun('2026-11-20');
+    const posted = await createPayRun('2026-11-21');
+    const reopened = await createPayRun('2026-11-22');
+    assert.equal((await call('PATCH', '/pay-periods/' + posted.id + '/status', { status: 'submitted' })).status, 200);
+    await pool.query(`
+      INSERT INTO batch_archives_history (batch_id, root_batch_id, file_name, file_path, workflow_type, stage, transactions, deleted_at)
+      VALUES (gen_random_uuid(), gen_random_uuid(), 'fixture.aba', 'db://fixture', 'public_health', 'rejected', $1, NOW())`,
+    [{ period_id: reopened.id.toUpperCase(), fit4d_delete_test: true }]);
+    const runs = new Map((await call('GET', '/pay-periods')).json.map((p) => [p.id, p]));
+    assert.equal(runs.get(eligible.id).can_delete, true);
+    assert.equal(runs.get(posted.id).can_delete, false);
+    assert.equal(runs.get(reopened.id).can_delete, false);
+
+    for (const blocked of [posted, reopened]) {
+      const result = await call('POST', '/pay-periods/bulk-delete', { period_ids: [eligible.id, blocked.id] });
+      assert.equal(result.status, 409);
+    }
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_pay_periods'), 3);
+    const reviewer = await createAccount(pool, 'ph-pay-delete-reviewer@test', {
+      role: 'reviewer', capabilities: ['public_health_access', 'public_health_review'],
+    });
+    const forbidden = await app.call('POST', '/api/public-health/pay-periods/bulk-delete',
+      { token: reviewer.token, body: { period_ids: [eligible.id] } });
+    assert.equal(forbidden.status, 403);
+  });
+
+  test('concurrent ABA submission and deletion cannot save an ABA for a deleted run', async () => {
+    const period = await createPayRun('2026-11-23');
+    const [submission, deletion] = await Promise.all([
+      app.call('POST', '/api/batches', { token: manager.token, body: {
+        aba_content: abaFile([['083-004', '987654', 150025]]).toString('base64'),
+        pd_number: 'PH-2026-11-23', dept_code: '98', workflow_type: 'public_health',
+        metadata: { period_id: period.id, fit4d_delete_test: true },
+      } }),
+      call('POST', '/pay-periods/bulk-delete', { period_ids: [period.id] }),
+    ]);
+    if (submission.status === 201) {
+      assert.equal(deletion.status, 409);
+      assert.equal((await call('GET', '/pay-periods/' + period.id)).json.can_delete, false);
+    } else {
+      assert.equal(deletion.status, 200, JSON.stringify(deletion.json));
+      assert.equal(submission.status, 409, JSON.stringify(submission.json));
+      assert.equal(await count("SELECT count(*)::int AS n FROM batch_archives WHERE transactions->>'period_id' = $1", [period.id]), 0);
+    }
   });
 
   test('a pay period is not left empty when its entries cannot be written', async () => {

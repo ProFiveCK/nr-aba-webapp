@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { Button, Modal, ModalActions } from '../../components/Ui';
 import { apiClient } from '../../lib/api';
 import { formatDate, todayIsoDate } from '../../lib/date';
@@ -13,15 +12,12 @@ import { Field, INPUT } from './fields';
 
 export interface RegistrationImportResult {
   created: number;
-  inactive: number;
   skippedRows: number[];
 }
 
 interface PreviewRow extends RegistrationWorkbookRow {
   match: string;
   include: boolean;
-  consent_on: string;
-  activate: boolean;
 }
 
 export function ParticipantImport({ participants, onImported, onClose }: {
@@ -63,7 +59,7 @@ export function ParticipantImport({ participants, onImported, onClose }: {
         const first = firstRow.get(identity);
         const match = existing ? `Possible match to ${existing.participant_code}` : first ? `Matches workbook row ${first}` : '';
         if (!item.errors.length && !match) firstRow.set(identity, item.row);
-        return { ...item, match, include: !item.errors.length && !match, consent_on: '', activate: false };
+        return { ...item, match, include: !item.errors.length && !match };
       }));
       setDepartments(profiles);
       setDepartmentIds(Object.fromEntries(mapped.map(({ department }) => [department, registrationDepartment(department, profiles)])));
@@ -101,8 +97,6 @@ export function ParticipantImport({ participants, onImported, onClose }: {
           emergency_contact_name: item.emergency_contact_name,
           emergency_contact_phone: item.emergency_contact_phone,
           department_profile_id: departmentIds[item.department],
-          status: item.activate ? 'active' : 'inactive',
-          consent_on: item.consent_on || null,
           level: item.level || null,
           bank_bsb: includeBank ? item.bank_bsb || null : null,
           bank_account: includeBank ? item.bank_account || null : null,
@@ -159,8 +153,7 @@ export function ParticipantImport({ participants, onImported, onClose }: {
               </div>
             )}
             <p className="text-sm text-gray-600">
-              Rows are imported as inactive unless you record signed consent, confirm the starting level, and choose to activate them.
-              Rows with no starting level use LV0.
+              Selected participants become active, with consent dated on the day of import. A blank starting level uses LV0.
             </p>
             {rows.some((item) => item.bank_account) && (
               <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
@@ -177,7 +170,6 @@ export function ParticipantImport({ participants, onImported, onClose }: {
                   <details className="min-w-0 text-sm">
                     <summary className="cursor-pointer break-words font-semibold text-gray-900">
                       {item.full_name || 'Name missing'} <span className="font-normal text-gray-600">· Row {item.row}</span>
-                      {item.include && <span className="ml-2 font-normal text-gray-600">{item.activate ? 'Active' : 'Inactive'}</span>}
                     </summary>
                     <dl className="mt-2 grid gap-2 text-sm text-gray-700 sm:grid-cols-2">
                       {[
@@ -192,14 +184,10 @@ export function ParticipantImport({ participants, onImported, onClose }: {
                     </dl>
                     {item.include && (
                       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <Field label="Consent signed on">
-                          <AustralianDateInput name={`consent-${item.row}`} className={INPUT} max={today}
-                            value={item.consent_on} onChange={(e) => update(item.row, { consent_on: e.target.value, ...(!e.target.value && { activate: false }) })} />
-                        </Field>
                         <Field label="Starting level">
                           <select className={INPUT} value={item.level} onChange={(e) => {
                             const level = e.target.value as PreviewRow['level'];
-                            update(item.row, { level, ...(!level && { activate: false }) });
+                            update(item.row, { level });
                           }}>
                             <option value="">Unassigned (imports at LV0)</option>
                             {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
@@ -211,11 +199,6 @@ export function ParticipantImport({ participants, onImported, onClose }: {
                               onChange={(e) => update(item.row, { bank_account_name: e.target.value })} />
                           </Field>
                         )}
-                        <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                          <input type="checkbox" checked={item.activate} disabled={!item.consent_on || !item.level}
-                            onChange={(e) => update(item.row, { activate: e.target.checked })} />
-                          Activate on import
-                        </label>
                       </div>
                     )}
                   </details>

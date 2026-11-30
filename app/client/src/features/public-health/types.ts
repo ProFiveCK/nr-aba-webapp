@@ -173,6 +173,7 @@ export interface PublicHealthPayPeriod {
   paid_date: string;
   status: 'draft' | 'submitted' | 'approved';
   aba_batch_id?: string | null;
+  can_delete?: boolean;
   entry_count?: number;
   active_count?: number;
   /** The latest ABA batch generated from this pay run, and its review. */

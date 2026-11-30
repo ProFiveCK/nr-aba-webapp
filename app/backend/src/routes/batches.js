@@ -302,6 +302,13 @@ router.post(
     const fileNameSuggested = req.body.suggested_file_name;
     const metadataInput = req.body.metadata;
     const metadata = (metadataInput && typeof metadataInput === 'object') ? { ...metadataInput } : {};
+    const payPeriodId = workflowType === 'public_health' ? metadata.period_id : null;
+    if (payPeriodId != null) {
+      if (typeof payPeriodId !== 'string' || !UUID_REGEX.test(payPeriodId)) {
+        throw new ServiceError(400, 'Invalid pay run identifier.');
+      }
+      metadata.period_id = payPeriodId.toLowerCase();
+    }
     const preparedByRaw = typeof metadata.prepared_by === 'string' ? metadata.prepared_by.trim() : '';
     const preparedBy = preparedByRaw || account.display_name || account.email;
     if (!preparedBy) {
@@ -345,7 +352,7 @@ router.post(
       const code = `${prefix}${String(sequence).padStart(2, '0')}`;
       const fileName = fileNameSuggested || `ABA_${code}.aba`;
       try {
-        const { rows } = await pool.query(
+        const insertBatch = (db) => db.query(
           `INSERT INTO batch_archives (
              batch_id, code, root_batch_id, department_code, file_name, file_path, checksum,
              duplicate_report_path, transactions, workflow_type, file_data, pd_number, submitted_email,
@@ -372,6 +379,15 @@ router.post(
             submittedIso
           ]
         );
+        const { rows } = payPeriodId == null ? await insertBatch(pool) : await withTransaction(pool, async (client) => {
+          const { rows: [period] } = await client.query(
+            'SELECT status FROM public_health_pay_periods WHERE id = $1 FOR UPDATE', [payPeriodId]
+          );
+          if (!period || period.status !== 'draft') {
+            throw new ServiceError(409, 'The draft pay run is no longer available. Refresh the pay runs before trying again.');
+          }
+          return insertBatch(client);
+        });
         insertedRow = rows[0];
       } catch (err) {
         if (err.code === '23505') {

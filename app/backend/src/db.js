@@ -1286,6 +1286,16 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_ph_attendance_participant ON public_health_attendance(participant_id)');
 
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_registration_targets (
+        period_start DATE NOT NULL,
+        period_end DATE NOT NULL CHECK (period_end >= period_start),
+        department_code TEXT NOT NULL CHECK (department_code ~ '^[0-9]{2}$'),
+        target INTEGER NOT NULL CHECK (target >= 0),
+        PRIMARY KEY (period_start, period_end, department_code)
+      );
+    `);
+
     // Programme-wide Fit for Duty settings, one row. The department code files
     // every pay run's ABA under the programme, whoever generates it. The phase
     // length and attendance share decide when someone is ready to move up.

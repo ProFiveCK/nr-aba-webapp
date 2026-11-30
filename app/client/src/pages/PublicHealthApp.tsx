@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '../contexts/useAuth';
 import { useAppSections } from '../components/appChrome';
 import { Participants } from './PublicHealth/Participants';
+import { Dashboard } from './PublicHealth/Dashboard';
 import { ParticipantProfile } from './PublicHealth/ParticipantProfile';
 import { Progress } from './PublicHealth/Progress';
 import { Programmes } from './PublicHealth/Programmes';
@@ -13,7 +14,7 @@ import { SettingsPanel } from './PublicHealth/Settings';
 import { Review } from './PublicHealth/Review';
 import './PublicHealth/wellness.css';
 
-type Tab = 'participants' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review';
+type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review';
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
@@ -35,6 +36,7 @@ export function PublicHealthApp() {
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
     { id: 'participants', label: 'Participants', show: attendance },
+    { id: 'dashboard', label: 'Dashboard', show: attendance },
     { id: 'programmes', label: 'Programmes', show: attendance },
     { id: 'check-in', label: 'Check-in', show: attendance },
     { id: 'progress', label: 'Progress', show: attendance },
@@ -61,6 +63,7 @@ export function PublicHealthApp() {
       <Routes>
         {/* Absolute: a relative target under the catch-all resolves beneath the bad address and loops. */}
         <Route index element={<Navigate to={`/fit-for-duty/${fallback}`} replace />} />
+        {has('dashboard') && <Route path="dashboard" element={<Dashboard />} />}
         {has('participants') && <Route path="participants" element={<Participants />} />}
         {has('participants') && <Route path="participants/:id" element={<ParticipantProfile />} />}
         {has('programmes') && <Route path="programmes" element={<Programmes />} />}

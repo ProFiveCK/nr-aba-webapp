@@ -19,18 +19,17 @@ export function useFitForDutyAccess() {
   return { isManager, canTakeAttendance: isManager || isStaff };
 }
 
-export function inactiveParticipantDetails(participant: PublicHealthParticipant, showBank: boolean) {
+/** Why an inactive participant is inactive; null when they are active. */
+export function inactiveReason(participant: PublicHealthParticipant) {
   if (participant.status !== 'inactive') return null;
-  const reason = participant.inactive_reason === 'deactivated' ? 'Manually deactivated'
+  return participant.inactive_reason === 'deactivated' ? 'Manually deactivated'
     : participant.inactive_reason === 'older_excel_import' ? 'Earlier Excel import'
     : 'No reason recorded';
-  const missing = [
-    !participant.consent_on && 'consent date',
-    !participant.department_profile_id && 'department',
-    !participant.date_of_birth && 'date of birth',
-    showBank && !participant.bank_ready && 'bank details',
-  ].filter(Boolean).join(', ');
-  return { reason, missing };
+}
+
+/** "Missing phone, bank details"; null when the registration is complete. */
+export function registrationGap(participant: PublicHealthParticipant) {
+  return participant.registration_missing.length ? `Missing ${participant.registration_missing.join(', ')}` : null;
 }
 
 export function levelClass(level?: string | null) {

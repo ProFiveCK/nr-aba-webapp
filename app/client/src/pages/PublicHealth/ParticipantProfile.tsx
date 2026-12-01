@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CreditCard, Pencil, Printer, RefreshCw, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ClipboardList, Pencil, Printer, RefreshCw, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
@@ -9,7 +9,8 @@ import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../com
 import { formatDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
-  LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveParticipantDetails, money, phaseText, portalLink, useFitForDutyAccess,
+  LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveReason, money, phaseText, portalLink, registrationGap,
+  useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
@@ -119,7 +120,8 @@ export function ParticipantProfile() {
 
   const age = ageFrom(record.date_of_birth);
   const phase = record.phase;
-  const inactive = inactiveParticipantDetails(record, isManager);
+  const inactive = inactiveReason(record);
+  const missing = registrationGap(record);
 
   return (
     <div className="space-y-5">
@@ -149,8 +151,9 @@ export function ParticipantProfile() {
             <button onClick={() => printParticipantReport(record, { showAllowance: isManager })} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print</button>
           </div>
         </div>
-        <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-gray-100 pt-4 text-sm sm:grid-cols-3 lg:grid-cols-5">
+        <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-gray-100 pt-4 text-sm sm:grid-cols-3 lg:grid-cols-6">
           <Fact label="Enrolled">{formatDate(record.enrolled_on)}</Fact>
+          <Fact label="Registration">{missing ? 'Incomplete' : 'Complete'}</Fact>
           <Fact label={`At ${record.current_level} since`}>{formatDate(record.level_since)}</Fact>
           {isManager && <Fact label="Allowance">{record.current_level === 'LV0' ? 'No payment' : `${money(record.allowance)} per fortnight`}</Fact>}
           <Fact label="Last attended">{formatDate(record.last_attended_on)}</Fact>
@@ -165,16 +168,15 @@ export function ParticipantProfile() {
         />
       )}
       {inactive && (
-        <Banner tone="neutral" title={`Inactive · ${inactive.reason}`}
-          detail={inactive.missing ? `Missing ${inactive.missing}` : undefined}
+        <Banner tone="neutral" title={`Inactive · ${inactive}`}
           action={isManager && <button onClick={() => setActive(true)} className="toolbar-button">Reactivate</button>} />
       )}
       {record.status === 'active' && record.not_attending && (
         <Banner tone="warn" icon={<AlertTriangle size={20} aria-hidden="true" />} title="No attendance in the last 2 weeks" />
       )}
-      {isManager && !record.bank_ready && (
-        <Banner tone="bad" icon={<CreditCard size={20} aria-hidden="true" />} title="Bank details incomplete"
-          action={<button onClick={() => setDialog('edit')} className="toolbar-button">Add bank details</button>}
+      {missing && (
+        <Banner tone="warn" icon={<ClipboardList size={20} aria-hidden="true" />} title="Registration incomplete" detail={missing}
+          action={isManager && <button onClick={() => setDialog('edit')} className="toolbar-button">Add details</button>}
         />
       )}
 
@@ -268,7 +270,7 @@ export function ParticipantProfile() {
               <Row label="Emergency contact">
                 {[record.emergency_contact_name, record.emergency_contact_phone].filter(Boolean).join(' · ') || record.emergency_contact || '—'}
               </Row>
-              <Row label="Consent signed">{record.consent_on ? formatDate(record.consent_on) : <span className="font-semibold text-amber-700">Not recorded</span>}</Row>
+              <Row label="Consent signed">{formatDate(record.consent_on)}</Row>
               {record.workplace && <Row label="Workplace">{record.workplace}</Row>}
               {isManager && (
                 <Row label="Portal sign-in">

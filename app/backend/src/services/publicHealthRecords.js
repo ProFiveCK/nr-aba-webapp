@@ -5,13 +5,13 @@
  *
  * The participant list, the single record and a scan's reply share this one
  * loader, so they can never disagree about who is ready, not attending or
- * missing bank details.
+ * missing registration details.
  */
 import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, tally,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, registrationMissing, tally,
 } from '../lib/fitForDutyRules.js';
 
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
@@ -140,6 +140,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       card: cardLabel(card_code),
       allowance: Number(row.allowance),
       bank_ready: bankDetailsComplete(row.bank_bsb, bankAccount),
+      registration_missing: registrationMissing({ ...row, bank_account: bankAccount }),
       ...levelProgress({
         level: row.current_level,
         since: row.level_since || today,

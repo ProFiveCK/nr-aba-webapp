@@ -91,6 +91,8 @@ export interface PublicHealthParticipant {
   bank_account?: string | null;
   bank_account_name?: string | null;
   bank_ready: boolean;
+  /** What the registration is missing, from the server's one rule; empty when complete. */
+  registration_missing: string[];
   village?: string | null;
   status: 'active' | 'inactive';
   inactive_reason?: 'deactivated' | 'older_excel_import' | 'not_recorded' | null;

@@ -20,7 +20,7 @@ import {
 } from '../config.js';
 import { ServiceError } from '../lib/serviceError.js';
 import { activeScopeSql, approverHolderSql } from './hrAccess.js';
-import { employeeApiLimiter, usesAccountBudget } from '../middleware/employeeApiLimit.js';
+import { accountBudget } from '../middleware/employeeApiLimit.js';
 
 export function setAuthCookie(res, token, expiresAt) {
   res.cookie(COOKIE_NAME, token, {
@@ -398,8 +398,8 @@ export function requirePermission(...permissions) {
       const granted = req.user?.permissions ?? {};
       if (required.some((permission) => granted[permission] === true)) {
         const path = (req.originalUrl || '').split('?')[0];
-        if (usesAccountBudget(path)) return employeeApiLimiter(req, res, next);
-        return next();
+        const limiter = accountBudget(path);
+        return limiter ? limiter(req, res, next) : next();
       }
       console.warn(`[auth] missing capability (${required.join(' or ')}) for ${req.method} ${req.originalUrl || req.path}`);
       res.status(403).json({ message: 'Forbidden.' });

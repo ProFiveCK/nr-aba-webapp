@@ -3,7 +3,7 @@ import test, { describe } from 'node:test';
 import {
   addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, duplicatesOf, levelProgress, nameKey, newCardCode, nextLevel,
   paidByDefault, possibleDuplicates,
-  payWindow, phaseMet, readCardCode, registrationMissing, screeningStatus, tally,
+  payWindow, phaseMet, readCardCode, readyLevel, registrationMissing, screeningStatus, tally, verificationMissing,
 } from './fitForDutyRules.js';
 
 // Two programmes a week, each session worth a point, from Monday 2 November 2026.
@@ -212,5 +212,27 @@ describe('pay', () => {
     assert.equal(bankDetailsComplete('064-000', '1234'), false);
     assert.equal(bankDetailsComplete('064-000', '12345O78'), false);
     assert.equal(bankDetailsComplete(null, null), false);
+  });
+});
+
+describe('Level 0 until verified', () => {
+  const none = { total: 0, pending: 0, complete: false };
+  const pending = { total: 2, pending: 1, complete: false };
+  const done = { total: 2, pending: 0, complete: true };
+
+  test('verification needs a complete registration, and screening once there is a checklist', () => {
+    assert.deepEqual(verificationMissing([], none), [], 'with no checklist, a complete registration is enough');
+    assert.deepEqual(verificationMissing(['phone'], none), ['phone']);
+    assert.deepEqual(verificationMissing(['phone'], pending), ['phone', 'screening']);
+    assert.deepEqual(verificationMissing([], done), []);
+  });
+
+  test('someone new at LV0 is ready for LV1 once verified; someone who dropped back also needs a phase', () => {
+    assert.equal(readyLevel({ level: 'LV0', phaseReady: null, unverified: [], droppedBack: false }), 'LV1');
+    assert.equal(readyLevel({ level: 'LV0', phaseReady: 'LV1', unverified: ['screening'], droppedBack: false }), null);
+    assert.equal(readyLevel({ level: 'LV0', phaseReady: null, unverified: [], droppedBack: true }), null);
+    assert.equal(readyLevel({ level: 'LV0', phaseReady: 'LV1', unverified: [], droppedBack: true }), 'LV1');
+    assert.equal(readyLevel({ level: 'LV1', phaseReady: 'LV2', unverified: ['phone'], droppedBack: false }), 'LV2', 'above LV0 the phase decides');
+    assert.equal(readyLevel({ level: 'LV1', phaseReady: null, unverified: [], droppedBack: false }), null);
   });
 });

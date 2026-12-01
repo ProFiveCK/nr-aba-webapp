@@ -294,3 +294,29 @@ export function screeningStatus(items, checkedItemIds) {
   const pending = items.filter((item) => !checkedItemIds.has(item.id)).length;
   return { total: items.length, pending, complete: items.length > 0 && pending === 0 };
 }
+
+// ===== Level 0 until verified =====
+
+/** Every new registration starts here, unpaid, until verified. */
+export const STARTING_LEVEL = 'LV0';
+
+/**
+ * What stands between a participant at LV0 and LV1: the registration details
+ * still missing, and screening while any checklist item is pending. Until
+ * there is a checklist, a complete registration is enough.
+ */
+export function verificationMissing(missingDetails, screening) {
+  return screening.total > 0 && !screening.complete ? [...missingDetails, 'screening'] : missingDetails;
+}
+
+/**
+ * The level a participant is ready to move up to. At LV0 they must be
+ * verified first; then someone new is ready for LV1, and someone who dropped
+ * back to LV0 must also complete a phase again. Above LV0, a completed phase
+ * (`phaseReady`, from levelProgress) is enough.
+ */
+export function readyLevel({ level, phaseReady, unverified, droppedBack }) {
+  if (level !== 'LV0') return phaseReady;
+  if (unverified.length) return null;
+  return droppedBack ? phaseReady : 'LV1';
+}

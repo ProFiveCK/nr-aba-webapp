@@ -1,6 +1,6 @@
 import type { CellValue, Row, Sheet } from 'read-excel-file/browser';
 import { isCalendarDate, parseAustralianDate } from '../../lib/date';
-import type { DepartmentProfile, PublicHealthParticipant, PublicHealthTierCode } from './types';
+import type { DepartmentProfile, PublicHealthParticipant } from './types';
 
 export const MAX_REGISTRATION_ROWS = 300;
 
@@ -22,18 +22,20 @@ export interface RegistrationWorkbookRow {
   bank_account: string;
   bank_account_name: string;
   source_status: string;
-  level: PublicHealthTierCode | '';
   issues: string[];
   errors: string[];
 }
 
-const text = (value: CellValue | null | undefined) => value == null || value instanceof Date || typeof value === 'boolean'
+/** A cell as text; dates and true/false read as blank. */
+export const text = (value: CellValue | null | undefined) => value == null || value instanceof Date || typeof value === 'boolean'
   ? ''
   : String(value).trim();
 
-const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+/** Text as compared for headings and names: case, punctuation and spacing ignored. */
+export const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-function excelDate(value: CellValue | null, shortYear = false): string {
+/** A date cell, or text as YYYY-MM-DD or DD/MM/YYYY, as YYYY-MM-DD; '' when it is not a date. */
+export function excelDate(value: CellValue | null, shortYear = false): string {
   // The spreadsheet reader decodes Excel dates as midnight UTC.
   if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : '';
   const raw = text(value);
@@ -123,8 +125,6 @@ export function mapRegistrationWorkbook(sheets: Sheet[], today: string): Registr
     const full_name = nameParts(given, surname);
     const gender = key(get('gender'));
     const sex = gender === 'male' || gender === 'm' ? 'male' : gender === 'female' || gender === 'f' ? 'female' : null;
-    const rawLevel = key(get('current tiers')).replace(/^((lv|level|tier)\s*)?([0-3])$/, 'lv$3');
-    const level = /^lv[0-3]$/.test(rawLevel) ? rawLevel.toUpperCase() as PublicHealthTierCode : '';
     const rawAccount = get('commbank');
     const bank = /^(\d{3})[\s-]*(\d{3})[\s/-]+(\d{5,9})$/.exec(rawAccount);
     const emergency_contact = get('emergency contact');
@@ -140,7 +140,6 @@ export function mapRegistrationWorkbook(sheets: Sheet[], today: string): Registr
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push('Check the email address in Master.');
     if (gender && !sex) errors.push('Check the gender in Master.');
     if (rawAccount && !bank) issues.push('CommBank format needs review.');
-    if (rawLevel && !level) issues.push('Current tier needs review.');
     if (!job_title) issues.push('Job title missing.');
     if (!email) issues.push('Email missing.');
     if (!emergency_contact_name || !emergency_contact_phone) issues.push('Emergency contact incomplete.');
@@ -151,7 +150,7 @@ export function mapRegistrationWorkbook(sheets: Sheet[], today: string): Registr
       emergency_contact, emergency_contact_name, emergency_contact_phone,
       bank_bsb: bank ? bank[1] + '-' + bank[2] : '', bank_account: bank?.[3] || '',
       bank_account_name: get('account name', 'account holder'),
-      source_status: get('registration status'), level, issues, errors,
+      source_status: get('registration status'), issues, errors,
     });
   }
   if (!result.length) throw new Error('No participant rows were found in Master.');

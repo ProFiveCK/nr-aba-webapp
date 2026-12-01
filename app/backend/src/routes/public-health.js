@@ -12,7 +12,7 @@ import { ServiceError, notFound } from '../lib/serviceError.js';
 import bcrypt from 'bcryptjs';
 import {
   attendedNothing, bankDetailsComplete, clashingPayDates, duplicatesOf, levelRank, nameKey, newCardCode, newTemporaryPassword, paidByDefault,
-  participantCode, payWindow, possibleDuplicates, tally,
+  participantCode, payWindow, possibleDuplicates, STARTING_LEVEL, tally,
 } from '../lib/fitForDutyRules.js';
 import {
   attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
@@ -24,6 +24,7 @@ import screeningRouter from './public-health-screening.js';
 const router = express.Router();
 // Screening verifiers read participants as attendance staff do, and nothing else here.
 const READ = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_VERIFY);
+const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
 
 // The participant master record: every field a create, import or edit may
 // set, validated and cleaned the same way for all three.
@@ -79,6 +80,47 @@ const duplicateReference = (err) => {
   if (err.code === '23503' && /department_profile/.test(err.constraint || '')) return new ServiceError(400, 'Choose a department from the list.');
   return err;
 };
+
+/**
+ * Writes the fields of `updates` that differ from `existing` and audits
+ * them, inside the caller's transaction. An edit and a spreadsheet update
+ * both come here. Returns whether anything changed.
+ */
+async function saveParticipantChanges(db, existing, updates, actor, metadata) {
+  // Encryption gives a new ciphertext every time, so a changed account
+  // number is only in `updates` when its plain text differs.
+  const changed = Object.keys(updates).filter((key) => key === 'bank_account_enc' || String(existing[key]) !== String(updates[key]));
+  if (!changed.length) return false;
+  const { clause, values } = buildUpdateAssignments(Object.fromEntries(changed.map((key) => [key, updates[key]])), 1);
+  await db.query(
+    `UPDATE public_health_participants SET ${clause}, updated_at = NOW() WHERE id = $1`,
+    [existing.id, ...values]
+  ).catch((err) => { throw duplicateReference(err); });
+  const shown = changed.filter((key) => key !== 'bank_account_enc');
+  await recordAudit({
+    client: db,
+    actor,
+    action: 'public_health.participant.updated',
+    entityType: 'public_health_participant',
+    entityId: existing.id,
+    before: Object.fromEntries(shown.map((key) => [key, existing[key]])),
+    after: {
+      ...Object.fromEntries(shown.map((key) => [key, updates[key]])),
+      ...(changed.includes('bank_account_enc') ? { bank_account: 'changed' } : {}),
+    },
+    metadata,
+  });
+  return true;
+}
+
+/** The first validation error as "Row 12: invalid phone.", for a list of `items` each with a sheet row. */
+function rowValidationError(errors, items, list) {
+  const { path } = errors.array()[0];
+  const [, index, field] = new RegExp(`^${list}\\[(\\d+)\\](?:\\.(.*))?$`).exec(path) || [];
+  const row = items[Number(index)]?.row;
+  const label = field?.replaceAll('_', ' ') || 'participant';
+  return Number.isInteger(row) ? `Row ${row}: invalid ${label}.` : `Invalid ${label}.`;
+}
 
 /**
  * Inserts a participant with a new card code. A clash with an existing code
@@ -343,14 +385,15 @@ router.post(
   }
 );
 
+// A new participant starts at LV0, unpaid, and moves up once verified.
 router.post(
   '/participants',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  [...participantValidators(true), body('level').optional().isIn(PUBLIC_HEALTH_TIERS).withMessage('Choose a level.')],
+  participantValidators(true),
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
-    const level = req.body.level || 'LV1';
+    const level = STARTING_LEVEL;
     // A participant without a level row would be paid as nothing, so the two
     // inserts stand or fall together.
     const participant = await withTransaction(pool, async (client) => {
@@ -419,8 +462,8 @@ router.post(
           });
           await client.query(
             `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
-             VALUES ($1, 'LV1', 'import', $2)`,
-            [added.id, req.user.id]
+             VALUES ($1, $2, 'import', $3)`,
+            [added.id, STARTING_LEVEL, req.user.id]
           );
           created += 1;
         }
@@ -461,17 +504,10 @@ router.post(
     body('participants.*.enrolled_on').isString().matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/),
     body('participants.*.department_profile_id').isString().bail().isUUID(),
     body('participants.*.bank_account').optional({ nullable: true }).isString().matches(/^\d{5,9}$/),
-    body('participants.*.level').optional({ nullable: true }).isString().bail().isIn(PUBLIC_HEALTH_TIERS),
   ],
   async (req, res) => {
     const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      const { path } = errors.array()[0];
-      const [, index, field] = /^participants\[(\d+)\](?:\.(.*))?$/.exec(path) || [];
-      const row = req.body.participants[Number(index)]?.row;
-      const label = field?.replaceAll('_', ' ') || 'participant';
-      return res.status(422).json({ message: Number.isInteger(row) ? `Row ${row}: invalid ${label}.` : `Invalid ${label}.` });
-    }
+    if (!errors.isEmpty()) return res.status(422).json({ message: rowValidationError(errors, req.body.participants, 'participants') });
 
     const items = req.body.participants;
     const { rows: [{ today }] } = await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today");
@@ -518,7 +554,7 @@ router.post(
         await client.query(
           `INSERT INTO public_health_participant_levels (participant_id, level, reason, created_by)
            VALUES ($1, $2, 'import', $3)`,
-          [added.id, item.level || 'LV0', req.user.id]
+          [added.id, STARTING_LEVEL, req.user.id]
         );
         dates.add(item.date_of_birth);
         identities.set(name, dates);
@@ -591,37 +627,18 @@ router.patch(
   [param('id').isUUID(), ...participantValidators(false)],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    const { rows: [existing] } = await pool.query('SELECT * FROM public_health_participants WHERE id = $1', [req.params.id]);
-    if (!existing) throw notFound('Participant not found.');
-    const updates = { ...participantFields(req.body), ...collectUpdates(req.body, ['status']) };
-    // Encryption gives a new ciphertext every time, so compare the plain
-    // account number: an unchanged one is not rewritten or audited as changed.
-    const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
-    if (req.body.bank_account !== undefined && bankAccount !== (decryptSecret(existing.bank_account_enc) || null)) {
-      updates.bank_account_enc = encryptSecret(bankAccount);
-    }
-    if (!Object.keys(updates).length) {
-      res.json(await loadParticipantRecord(pool, existing.id, req.user));
-      return;
-    }
-    const { clause, values } = buildUpdateAssignments(updates, 1);
-    await pool.query(
-      `UPDATE public_health_participants SET ${clause}, updated_at = NOW() WHERE id = $1`,
-      [existing.id, ...values]
-    ).catch((err) => { throw duplicateReference(err); });
-    const changed = Object.keys(updates).filter((key) => key !== 'bank_account_enc' && String(existing[key]) !== String(updates[key]));
-    await recordAudit({
-      actor: req.user,
-      action: 'public_health.participant.updated',
-      entityType: 'public_health_participant',
-      entityId: req.params.id,
-      before: Object.fromEntries(changed.map((key) => [key, existing[key]])),
-      after: {
-        ...Object.fromEntries(changed.map((key) => [key, updates[key]])),
-        ...('bank_account_enc' in updates ? { bank_account: 'changed' } : {}),
-      },
+    await withTransaction(pool, async (client) => {
+      const { rows: [existing] } = await client.query('SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!existing) throw notFound('Participant not found.');
+      const updates = { ...participantFields(req.body), ...collectUpdates(req.body, ['status']) };
+      // Compare the plain account number: an unchanged one is not rewritten or audited as changed.
+      const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
+      if (req.body.bank_account !== undefined && bankAccount !== (decryptSecret(existing.bank_account_enc) || null)) {
+        updates.bank_account_enc = encryptSecret(bankAccount);
+      }
+      await saveParticipantChanges(client, existing, updates, req.user);
     });
-    res.json(await loadParticipantRecord(pool, existing.id, req.user));
+    res.json(await loadParticipantRecord(pool, req.params.id, req.user));
   }
 );
 
@@ -696,71 +713,158 @@ router.delete(
 
 router.patch(
   '/participants/:id/level',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID(), body('level').isIn(PUBLIC_HEALTH_TIERS), body('reason').isString().trim().notEmpty()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    try {
-      const changed = await withTransaction(pool, async (client) => {
-        // The participant row is the lock: two changes for one person queue up
-        // instead of both closing the open level and each opening another.
-        const { rows } = await client.query(
-          'SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE',
-          [req.params.id]
-        );
-        if (!rows.length) return null;
-        const participant = rows[0];
-        const { rows: currentRows } = await client.query(
-          `SELECT level
-             FROM public_health_participant_levels
-            WHERE participant_id = $1
-              AND effective_to IS NULL
-            ORDER BY effective_from DESC
-            LIMIT 1`,
-          [participant.id]
-        );
-        const currentLevel = currentRows[0]?.level || 'LV1';
-        const newLevel = req.body.level;
-        const reasonText = String(req.body.reason).trim();
-        const direction = levelRank(newLevel) > levelRank(currentLevel)
-          ? 'promotion'
-          : levelRank(newLevel) < levelRank(currentLevel)
-            ? 'demotion'
-            : 'manual';
-        // Closing the old level and opening the new one must not be separable:
-        // a participant with no open level is paid as nothing.
-        await client.query(
-          `UPDATE public_health_participant_levels
-              SET effective_to = NOW()
-            WHERE participant_id = $1
-              AND effective_to IS NULL`,
-          [participant.id]
-        );
-        await client.query(
-          `INSERT INTO public_health_participant_levels (participant_id, level, reason, notes, created_by)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [participant.id, newLevel, direction, reasonText, req.user.id]
-        );
-        return { participant, currentLevel, newLevel, reasonText };
-      });
-      if (!changed) {
-        res.status(404).json({ message: 'Participant not found.' });
-        return;
+    const changed = await withTransaction(pool, async (client) => {
+      // The participant row is the lock: two changes for one person queue up
+      // instead of both closing the open level and each opening another.
+      const { rows } = await client.query(
+        'SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE',
+        [req.params.id]
+      );
+      if (!rows.length) throw notFound('Participant not found.');
+      const participant = rows[0];
+      const { rows: currentRows } = await client.query(
+        `SELECT level
+           FROM public_health_participant_levels
+          WHERE participant_id = $1
+            AND effective_to IS NULL
+          ORDER BY effective_from DESC
+          LIMIT 1`,
+        [participant.id]
+      );
+      const currentLevel = currentRows[0]?.level || 'LV1';
+      const newLevel = req.body.level;
+      if (currentLevel === 'LV0' && newLevel !== 'LV0') {
+        const [summary] = await loadParticipantSummaries(client, { participantId: participant.id });
+        if (summary.verification_missing.length) {
+          throw new ServiceError(409, `Not verified yet. Missing: ${summary.verification_missing.join(', ')}.`);
+        }
       }
-      const { participant, currentLevel, newLevel, reasonText } = changed;
-      await recordAudit({
-        actor: req.user,
-        action: 'public_health.participant.level_changed',
-        entityType: 'public_health_participant',
-        entityId: participant.id,
-        before: { level: currentLevel },
-        after: { level: newLevel, reason: reasonText },
-      });
-      res.json(await loadParticipantRecord(pool, participant.id, req.user));
-    } catch (err) {
-      console.error('Failed to change public health participant level', err);
-      res.status(500).json({ message: 'Failed to change level.' });
+      const reasonText = String(req.body.reason).trim();
+      const direction = levelRank(newLevel) > levelRank(currentLevel)
+        ? 'promotion'
+        : levelRank(newLevel) < levelRank(currentLevel)
+          ? 'demotion'
+          : 'manual';
+      // Closing the old level and opening the new one must not be separable:
+      // a participant with no open level is paid as nothing.
+      await client.query(
+        `UPDATE public_health_participant_levels
+            SET effective_to = NOW()
+          WHERE participant_id = $1
+            AND effective_to IS NULL`,
+        [participant.id]
+      );
+      await client.query(
+        `INSERT INTO public_health_participant_levels (participant_id, level, reason, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [participant.id, newLevel, direction, reasonText, req.user.id]
+      );
+      return { participant, currentLevel, newLevel, reasonText };
+    });
+    const { participant, currentLevel, newLevel, reasonText } = changed;
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.participant.level_changed',
+      entityType: 'public_health_participant',
+      entityId: participant.id,
+      before: { level: currentLevel },
+      after: { level: newLevel, reason: reasonText },
+    });
+    res.json(await loadParticipantRecord(pool, participant.id, req.user));
+  }
+);
+
+// Everyone selected who is verified at LV0 and ready for LV1 moves up
+// together; anyone else is left where they are.
+router.post(
+  '/participants/move-to-level-1',
+  MANAGE,
+  [
+    body('participant_ids').isArray({ min: 1, max: 300 }),
+    body('participant_ids.*').isString().bail().isUUID(),
+  ],
+  async (req, res) => {
+    if (!validationResult(req).isEmpty()) {
+      return res.status(422).json({ message: 'Select between 1 and 300 valid participants.' });
     }
+    const ids = [...new Set(req.body.participant_ids.map((id) => id.toLowerCase()))];
+    const moved = await withTransaction(pool, async (client) => {
+      const { rows: locked } = await client.query(
+        "SELECT id FROM public_health_participants WHERE id = ANY($1::uuid[]) AND status = 'active' ORDER BY id FOR UPDATE", [ids]);
+      const chosen = new Set(locked.map(({ id }) => id));
+      const ready = (await loadParticipantSummaries(client))
+        .filter((p) => chosen.has(p.id) && p.current_level === 'LV0' && p.ready_level === 'LV1')
+        .map((p) => p.id);
+      if (!ready.length) return [];
+      await client.query(
+        'UPDATE public_health_participant_levels SET effective_to = NOW() WHERE participant_id = ANY($1::uuid[]) AND effective_to IS NULL', [ready]);
+      await client.query(
+        `INSERT INTO public_health_participant_levels (participant_id, level, reason, notes, created_by)
+         SELECT id, 'LV1', 'promotion', 'Verified', $2 FROM unnest($1::uuid[]) AS id`,
+        [ready, req.user.id]
+      );
+      await recordAudit({
+        client,
+        actor: req.user,
+        action: 'public_health.participants.moved_to_level_1',
+        entityType: 'public_health_participant',
+        before: { level: 'LV0' },
+        after: { level: 'LV1' },
+        metadata: { participant_ids: ready },
+      });
+      return ready;
+    });
+    res.json({ moved: moved.length, skipped: ids.length - moved.length });
+  }
+);
+
+// What a spreadsheet update may change. Bank details change one participant
+// at a time, on the record, never from a file.
+const SHEET_FIELDS = [
+  'date_of_birth', 'sex', 'phone', 'email', 'village', 'job_title', 'department_profile_id',
+  'emergency_contact_name', 'emergency_contact_phone',
+];
+
+// Updates existing participants from a spreadsheet, all rows or none. A
+// blank cell leaves the value as it is.
+router.post(
+  '/participants/bulk-update',
+  MANAGE,
+  body('updates').isArray({ min: 1, max: 1000 }).withMessage('Upload between 1 and 1000 rows.'),
+  (req, res, next) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ message: errors.array()[0].msg });
+    next();
+  },
+  [
+    body('updates.*').isObject(),
+    body('updates.*.row').isInt({ min: 2, max: 1048576 }).toInt(),
+    body('updates.*.id').isString().bail().isUUID(),
+    ...participantValidators(false, 'updates.*.'),
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ message: rowValidationError(errors, req.body.updates, 'updates') });
+    const items = req.body.updates;
+    const updated = await withTransaction(pool, async (client) => {
+      let count = 0;
+      for (const item of items) {
+        const { rows: [existing] } = await client.query('SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE', [item.id]);
+        if (!existing) throw notFound(`Row ${item.row}: participant not found.`);
+        const updates = Object.fromEntries(Object.entries(participantFields(item, SHEET_FIELDS)).filter(([, value]) => value !== null));
+        try {
+          if (await saveParticipantChanges(client, existing, updates, req.user, { source: 'spreadsheet' })) count += 1;
+        } catch (err) {
+          throw err instanceof ServiceError ? new ServiceError(err.status, `Row ${item.row}: ${err.message}`) : err;
+        }
+      }
+      return count;
+    });
+    res.json({ updated, unchanged: items.length - updated });
   }
 );
 

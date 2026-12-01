@@ -37,9 +37,14 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     await pool.query('DELETE FROM public_health_duplicate_dismissals');
   }
 
-  async function addParticipant(name) {
+  /** Puts a participant straight at `level`, as someone registered before Level 0 began. */
+  const placeAt = (id, level) => pool.query(
+    'UPDATE public_health_participant_levels SET level = $2 WHERE participant_id = $1 AND effective_to IS NULL', [id, level]);
+
+  async function addParticipant(name, level = 'LV1') {
     const res = await call('POST', '/participants', { full_name: name });
     assert.equal(res.status, 201);
+    await placeAt(res.json.id, level);
     return res.json.id;
   }
 
@@ -107,12 +112,13 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   });
 
   test('manual and CSV registrations start active even if optional details are empty', async () => {
-    const manual = await call('POST', '/participants', { full_name: 'Manual Active' });
+    const manual = await call('POST', '/participants', { full_name: 'Manual Active', level: 'LV2' });
     assert.equal(manual.status, 201);
     assert.deepEqual([manual.json.status, manual.json.inactive_reason, manual.json.consent_on], ['active', null, null]);
+    assert.equal(manual.json.current_level, 'LV0', 'a new registration starts at LV0 whatever level is asked for');
     assert.equal((await call('POST', '/participants/import', { participants: [{ full_name: 'CSV Active' }] })).status, 201);
     const imported = (await call('GET', '/participants')).json.find((row) => row.full_name === 'CSV Active');
-    assert.deepEqual([imported.status, imported.inactive_reason], ['active', null]);
+    assert.deepEqual([imported.status, imported.inactive_reason, imported.current_level], ['active', null, 'LV0']);
   });
 
   test('a registration is complete once its needed details are in, without a consent date', async () => {
@@ -223,7 +229,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(profile.bank_account, '00012345');
   });
 
-  test('Excel preserves the starting level and validates workbook dates before writing', async () => {
+  test('Excel starts everyone at LV0 and validates workbook dates before writing', async () => {
     const row = excelRow({ level: 'LV2', status: 'inactive', consent_on: '2026-10-27' });
     const invalid = await call('POST', '/participants/excel-import', {
       participants: [row, excelRow({ row: 4, date_of_birth: '1986-02-31' })],
@@ -234,7 +240,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     const ready = await call('POST', '/participants/excel-import', { participants: [row] });
     assert.deepEqual([ready.status, ready.json], [201, { created: 1, inactive: 0, skippedRows: [] }]);
     const [profile] = (await call('GET', '/participants')).json;
-    assert.deepEqual([profile.status, profile.current_level], ['active', 'LV2']);
+    assert.deepEqual([profile.status, profile.current_level], ['active', 'LV0']);
     assert.equal(profile.consent_on, (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today")).rows[0].today);
   });
 
@@ -350,12 +356,105 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
 
   test('concurrent level changes for one participant never leave two open levels', async () => {
     const id = await addParticipant('Level Race');
-    const results = await Promise.all(['LV2', 'LV3', 'LV0', 'LV2'].map((level) =>
+    const results = await Promise.all(['LV2', 'LV3', 'LV1', 'LV2'].map((level) =>
       call('PATCH', `/participants/${id}/level`, { level, reason: 'race' })));
     assert.ok(results.every((r) => r.status === 200));
     assert.equal(
       await count('SELECT count(*)::int AS n FROM public_health_participant_levels WHERE participant_id = $1 AND effective_to IS NULL', [id]),
       1);
+  });
+
+  /** Fills in every detail a complete registration needs. */
+  const completeRegistration = (id) => call('PATCH', `/participants/${id}`, {
+    date_of_birth: '1990-05-06', phone: '557 1234', department_profile_id: departmentId,
+    emergency_contact_name: 'Kin Name', emergency_contact_phone: '557 9876', bank_bsb: '064-000', bank_account: '12345678',
+  });
+  const summary = async (id) => (await call('GET', '/participants')).json.find((row) => row.id === id);
+
+  test('a new participant waits at LV0 until verified, then is ready for LV1', async () => {
+    const id = (await call('POST', '/participants', { full_name: 'New Starter' })).json.id;
+    let p = await summary(id);
+    assert.deepEqual([p.current_level, p.ready_level], ['LV0', null]);
+    assert.deepEqual(p.verification_missing, ['date of birth', 'phone', 'department', 'emergency contact', 'bank details']);
+    const refused = await call('PATCH', `/participants/${id}/level`, { level: 'LV1', reason: 'too soon' });
+    assert.equal(refused.status, 409);
+    assert.match(refused.json.message, /Missing: date of birth, phone/);
+
+    // With no screening checklist yet, a complete registration is enough.
+    assert.equal((await completeRegistration(id)).status, 200);
+    p = await summary(id);
+    assert.deepEqual([p.verification_missing, p.ready_level], [[], 'LV1']);
+
+    // Once there is a checklist, screening must be done too.
+    const { rows: [item] } = await pool.query("INSERT INTO public_health_screening_items (name) VALUES ('Level test check') RETURNING id");
+    try {
+      p = await summary(id);
+      assert.deepEqual([p.verification_missing, p.ready_level], [['screening'], null]);
+      assert.equal((await call('PATCH', `/participants/${id}/level`, { level: 'LV1', reason: 'not screened' })).status, 409);
+      await pool.query("INSERT INTO public_health_screening_checks (participant_id, item_id, status) VALUES ($1, $2, 'not_applicable')", [id, item.id]);
+      assert.equal((await summary(id)).ready_level, 'LV1');
+      const moved = await call('PATCH', `/participants/${id}/level`, { level: 'LV1', reason: 'Verified' });
+      assert.deepEqual([moved.status, moved.json.current_level, moved.json.ready_level], [200, 'LV1', null]);
+
+      // Someone who drops back to LV0 needs a completed phase again, but is not refused.
+      await call('PATCH', `/participants/${id}/level`, { level: 'LV0', reason: 'demoted' });
+      assert.equal((await summary(id)).ready_level, null);
+      assert.equal((await call('PATCH', `/participants/${id}/level`, { level: 'LV1', reason: 'restored' })).status, 200);
+    } finally {
+      await pool.query('DELETE FROM public_health_screening_checks WHERE item_id = $1', [item.id]);
+      await pool.query('DELETE FROM public_health_screening_items WHERE id = $1', [item.id]);
+    }
+  });
+
+  test('verified participants at LV0 move to LV1 together, and nobody else moves', async () => {
+    const verified = (await call('POST', '/participants', { full_name: 'Verified Starter' })).json.id;
+    const unverified = (await call('POST', '/participants', { full_name: 'Unverified Starter' })).json.id;
+    const already = await addParticipant('Already Paid', 'LV2');
+    await completeRegistration(verified);
+    await completeRegistration(already);
+    const staff = await createAccount(pool, 'ph-level1-staff@test', {
+      role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
+    });
+    const ids = [verified, unverified, already];
+    assert.equal((await app.call('POST', '/api/public-health/participants/move-to-level-1', { token: staff.token, body: { participant_ids: ids } })).status, 403);
+
+    const res = await call('POST', '/participants/move-to-level-1', { participant_ids: ids });
+    assert.deepEqual([res.status, res.json], [200, { moved: 1, skipped: 2 }]);
+    assert.deepEqual(
+      await Promise.all(ids.map(async (id) => (await summary(id)).current_level)), ['LV1', 'LV0', 'LV2']);
+    const audit = await lastAudit(pool, 'public_health.participants.moved_to_level_1');
+    assert.deepEqual(audit.metadata.participant_ids, [verified]);
+    assert.deepEqual((await call('POST', '/participants/move-to-level-1', { participant_ids: ids })).json, { moved: 0, skipped: 3 });
+  });
+
+  test('a spreadsheet update changes only what differs, never clears or touches bank details, and is all or nothing', async () => {
+    const first = await addParticipant('Sheet First');
+    const second = await addParticipant('Sheet Second');
+    await call('PATCH', `/participants/${first}`, { phone: '111 1111', bank_bsb: '064-000', bank_account: '12345678' });
+
+    const res = await call('POST', '/participants/bulk-update', {
+      updates: [
+        { row: 2, id: first, phone: '557 1234', department_profile_id: departmentId, email: '', bank_bsb: '999-999', bank_account: '99999999' },
+        { row: 3, id: second, phone: '' },
+      ],
+    });
+    assert.deepEqual([res.status, res.json], [200, { updated: 1, unchanged: 1 }]);
+    const updated = (await call('GET', `/participants/${first}`)).json;
+    assert.deepEqual([updated.phone, updated.department_profile_id, updated.bank_bsb, updated.bank_account], ['557 1234', departmentId, '064-000', '12345678']);
+    const audit = await lastAudit(pool, 'public_health.participant.updated', first);
+    assert.deepEqual([audit.before.phone, audit.after.phone, audit.metadata.source], ['111 1111', '557 1234', 'spreadsheet']);
+
+    const missing = await call('POST', '/participants/bulk-update', {
+      updates: [{ row: 2, id: first, phone: '999 0000' }, { row: 5, id: '00000000-0000-4000-8000-000000000000', phone: '1' }],
+    });
+    assert.deepEqual([missing.status, missing.json.message], [404, 'Row 5: participant not found.']);
+    const badDate = await call('POST', '/participants/bulk-update', { updates: [{ row: 7, id: first, date_of_birth: '1990-02-31' }] });
+    assert.deepEqual([badDate.status, badDate.json.message], [422, 'Row 7: invalid date of birth.']);
+    const badDepartment = await call('POST', '/participants/bulk-update', {
+      updates: [{ row: 2, id: first, phone: '999 0000' }, { row: 4, id: second, department_profile_id: '00000000-0000-4000-8000-000000000000' }],
+    });
+    assert.deepEqual([badDepartment.status, badDepartment.json.message], [400, 'Row 4: Choose a department from the list.']);
+    assert.equal((await call('GET', `/participants/${first}`)).json.phone, '557 1234', 'a failed upload changes nobody');
   });
 
   async function createPayRun(paid_date) {

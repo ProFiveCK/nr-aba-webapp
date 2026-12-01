@@ -1,7 +1,7 @@
 /**
  * Reading Fit for Duty participants with where they stand: level and
  * allowance, their card, what they attended in this phase and the last two
- * weeks, and whether they are ready to move up.
+ * weeks, whether they are verified, and whether they are ready to move up.
  *
  * The participant list, the single record and a scan's reply share this one
  * loader, so they can never disagree about who is ready, not attending or
@@ -11,8 +11,8 @@ import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, registrationMissing,
-  screeningStatus, tally,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, readyLevel, registrationMissing,
+  screeningStatus, tally, verificationMissing,
 } from '../lib/fitForDutyRules.js';
 
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
@@ -103,6 +103,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
             COALESCE(att.n, 0) AS sessions_attended_total,
             dp.department_code, dp.division_code, dp.name AS department_name,
             CASE WHEN pl.participant_id IS NULL THEN NULL WHEN pl.must_change THEN 'temporary' ELSE 'active' END AS portal,
+            EXISTS (SELECT 1 FROM public_health_participant_levels x WHERE x.participant_id = p.id AND x.level <> 'LV0') AS was_paid_level,
             (pl.last_login_at AT TIME ZONE 'Pacific/Nauru')::date AS portal_last_login_at,
             CASE
               WHEN p.status <> 'inactive' THEN NULL
@@ -154,10 +155,22 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
   const manager = canManage(user);
 
   return rows.map((row) => {
-    const { bank_account_enc, today: _today, card_code, ...rest } = row;
+    const { bank_account_enc, today: _today, card_code, was_paid_level: wasPaidLevel, ...rest } = row;
     const bankAccount = decryptSecret(bank_account_enc);
     const mine = attended.get(row.id) || new Set();
     const recent = tally(sessions, mine, fortnight, today);
+    const missing = registrationMissing({ ...row, bank_account: bankAccount });
+    const screening = screeningStatus(screeningItems, checked.get(row.id) || new Set());
+    const unverified = verificationMissing(missing, screening);
+    const progress = levelProgress({
+      level: row.current_level,
+      since: row.level_since || today,
+      today,
+      phaseWeeks: settings.phase_weeks,
+      percent: settings.attendance_percent,
+      sessions,
+      attended: mine,
+    });
     const summary = {
       ...rest,
       participant_code: participantCode(row.participant_no),
@@ -165,16 +178,12 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       card: cardLabel(card_code),
       allowance: Number(row.allowance),
       bank_ready: bankDetailsComplete(row.bank_bsb, bankAccount),
-      registration_missing: registrationMissing({ ...row, bank_account: bankAccount }),
-      screening: screeningStatus(screeningItems, checked.get(row.id) || new Set()),
-      ...levelProgress({
-        level: row.current_level,
-        since: row.level_since || today,
-        today,
-        phaseWeeks: settings.phase_weeks,
-        percent: settings.attendance_percent,
-        sessions,
-        attended: mine,
+      registration_missing: missing,
+      screening,
+      verification_missing: unverified,
+      ...progress,
+      ready_level: readyLevel({
+        level: row.current_level, phaseReady: progress.ready_level, unverified, droppedBack: wasPaidLevel,
       }),
       recent,
       not_attending: attendedNothing(recent),

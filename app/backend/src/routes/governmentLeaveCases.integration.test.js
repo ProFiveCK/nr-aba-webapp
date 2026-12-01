@@ -225,14 +225,14 @@ describe('government event cases, financial commitments and amendments',{skip:sk
  });
  test('the current approver amends pending dates: days and hold are recalculated, documents kept, approval restarts',async()=>{
   await simpleRoute();const supervisor=officers.division.account;
-  const old=await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:application('recreation','2026-12-14','2026-12-16'),documents:[doc],simpleApproval:true});
-  const amend=(by,data={})=>call('/requests/'+old.id+'/amend',{request_id:randomUUID(),start_date:'2026-12-14',end_date:'2026-12-15',reason,...data},by);
+  const old=await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:application('recreation','2026-12-28','2026-12-30'),documents:[doc],simpleApproval:true});
+  const amend=(by,data={})=>call('/requests/'+old.id+'/amend',{request_id:randomUUID(),start_date:'2026-12-28',end_date:'2026-12-29',reason,...data},by);
   assert.equal((await amend(owner)).status,403);assert.equal((await amend(officers.department.account)).status,403);
-  assert.equal((await amend(supervisor,{end_date:'2026-12-16'})).status,400);
+  assert.equal((await amend(supervisor,{end_date:'2026-12-30'})).status,400);
   const amended=await amend(supervisor);assert.equal(amended.status,201,JSON.stringify(amended.body));
   const held=async()=>(await pool.query("SELECT COALESCE(sum(h.amount),0)::numeric AS n FROM hr_gov_reservations h JOIN hr_gov_reservation_requests r ON r.id=h.request_id WHERE r.status='held' AND r.employee_id=$1",[employee.id])).rows[0].n;
   assert.equal((await w.getRequest(pool,old.id)).status,'cancelled');assert.equal(Number(await held()),2);
-  const view=await w.requestView(pool,user(supervisor),amended.body.id);assert.equal(view.end_date,'2026-12-15');assert.equal(Number(view.charge),2);assert.equal(view.documents.length,1);assert.equal(view.stage_index,0);assert.equal(view.short_notice,null);
+  const view=await w.requestView(pool,user(supervisor),amended.body.id);assert.equal(view.end_date,'2026-12-29');assert.equal(Number(view.charge),2);assert.equal(view.documents.length,1);assert.equal(view.stage_index,0);assert.equal(view.short_notice,null);
   assert.equal((await decide(amended.body.id,{certification_confirmed:true})).status,'approved');assert.equal(Number(await held()),0);
  });
  test('extended LWOP has the same Supervisor route with an explicit basis and zero pay',async()=>{

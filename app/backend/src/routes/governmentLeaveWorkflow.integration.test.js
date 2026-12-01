@@ -566,8 +566,8 @@ describe('government common leave workflow and reviewed jobs',{skip:skipWithoutD
  });
  test('pending uncertified occasions reserve the counter, cancellation frees it, and roster adjacency rejects split absences',async()=>{
   const a=await submit(application('medical','2026-11-02')),b=await submit(application('medical','2026-11-04')),c=await submit(application('medical','2026-11-06'));
-  await assert.rejects(submit(application('medical','2026-11-10')),/already committed/);
-  await assert.rejects(submit({...application('medical','2026-11-09'),medical_mode:'certificate'},[{file_name:'synthetic.pdf',content_type:'application/pdf',byte_size:5,sha256:'example',file_data:Buffer.from('%PDF-')}]),/Adjacent/);
+  await assert.rejects(submit(application('medical','2026-11-10')),/sick days without an MC for this service year are used/);
+  await assert.rejects(submit({...application('medical','2026-11-09'),medical_mode:'certificate'},[{file_name:'synthetic.pdf',content_type:'application/pdf',byte_size:5,sha256:'example',file_data:Buffer.from('%PDF-')}]),/next to sick leave without an MC \(06\/11\/2026\)/);
   await w.cancelRequest(pool,{user:user(owner),actor:owner,id:b.id,reason});const next=await submit(application('medical','2026-11-12'));assert.ok(next.id);await grant(a.id);await grant(c.id);
   const saved=(await w.getRequest(pool,a.id)).grant_snapshot;assert.equal(saved.medical_mode,'exemption');assert.equal(saved.medical_uncertified.committed_including_this_request,3);assert.equal(saved.medical_tracking.uncertified.approved_occasions,1);assert.equal(saved.medical_tracking.uncertified.pending_occasions,2);assert.equal(saved.medical_tracking.uncertified.remaining_occasions,0);
  });
@@ -780,7 +780,7 @@ assert.equal((await call(`/requests/${r.id}/pdf`,null,officers.chief_secretary.a
   const medical=(await l.loadContext(pool,employee.id)).entitlements.find(e=>e.code==='medical');
   await l.correctLedger(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:{entitlement_id:medical.id,amount:'-3',effective_date:'2026-10-07',event_key:randomUUID(),source_reference:'Synthetic corrected cutover subtracts three prior medical days',reason}});
   await configure(['medical'],history);
-  await assert.rejects(submit(application('medical')),/already committed/);
+  await assert.rejects(submit(application('medical')),/sick days without an MC for this service year are used/);
   const missing=application('medical');delete missing.medical_mode;assert.equal((await call('/preview',missing)).status,422);
   for(const mode of [undefined,'','not_applicable','unknown']) {
    const form=new FormData();for(const [key,value] of Object.entries({...application('medical'),medical_mode:mode}))if(value!==undefined)form.set(key,value);

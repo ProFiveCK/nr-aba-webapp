@@ -169,9 +169,20 @@ export function levelProgress({ level, since, today, phaseWeeks, percent, sessio
 
 // ===== Pay =====
 
+/** The days one pay run pays for: the fortnight before its pay date. */
+const PAY_WINDOW_DAYS = 14;
+
 /** The 14 days before a pay date: attendance in them decides who is paid by default. */
 export function payWindow(paidDate) {
-  return { from: addDays(paidDate, -14), to: addDays(paidDate, -1) };
+  return { from: addDays(paidDate, -PAY_WINDOW_DAYS), to: addDays(paidDate, -1) };
+}
+
+/**
+ * The pay dates no other pay run may have: a run within 13 days of
+ * `paidDate` pays for some of the same days, so both would pay them.
+ */
+export function clashingPayDates(paidDate) {
+  return { from: addDays(paidDate, 1 - PAY_WINDOW_DAYS), to: addDays(paidDate, PAY_WINDOW_DAYS - 1) };
 }
 
 /**

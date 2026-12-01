@@ -211,8 +211,16 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal(report.status, 200, JSON.stringify(report.json));
     assert.deepEqual(report.json.totals, { registered: 2, attended: 2, check_ins: 3, sessions: 2 });
     const row = report.json.departments.find((d) => d.department_code === '84');
-    assert.deepEqual(row, { department_code: '84', department_name: 'Report Department', target: null, registered: 1, attended: 2, check_ins: 3 });
-    assert.equal(report.json.departments.find((d) => d.department_code === null).registered, 1);
+    assert.deepEqual(row, { department_code: '84', department_name: 'Report Department', target: null, registered: 1, attended: 2, check_ins: 3, active: 3 });
+    const unassigned = report.json.departments.find((d) => d.department_code === null);
+    assert.deepEqual([unassigned.registered, unassigned.active], [1, 1]);
+    assert.deepEqual(report.json.today, {
+      target: 640, registered: 4, active: 4, inactive: 0, registration_complete: 0, registration_incomplete: 4,
+      screened: null, screening_pending: null, by_level: { LV0: 0, LV1: 4, LV2: 0, LV3: 0 },
+    }, 'today counts everyone, whatever the period; no checklist, no screening counts');
+    const monthTotal = (key) => report.json.months.reduce((sum, m) => sum + m[key], 0);
+    assert.deepEqual([monthTotal('registered'), monthTotal('attended') >= 2, monthTotal('sessions'), monthTotal('check_ins')], [2, true, 2, 3]);
+    assert.match(report.json.months[0].month, /^\d{4}-\d{2}$/);
     assert.equal(JSON.stringify(report.json).includes('New Enrollee'), false);
     assert.equal((await staffCall('GET', '/dashboard?from=' + to + '&to=' + from)).status, 400);
     assert.equal((await staffCall('GET', '/dashboard?from=2026-02-30&to=2026-03-01')).status, 422);

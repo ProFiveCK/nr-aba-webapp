@@ -11,16 +11,19 @@ import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
 import bcrypt from 'bcryptjs';
 import {
-  attendedNothing, bankDetailsComplete, clashingPayDates, levelRank, newCardCode, newTemporaryPassword, paidByDefault, participantCode, payWindow, tally,
+  attendedNothing, bankDetailsComplete, clashingPayDates, duplicatesOf, levelRank, nameKey, newCardCode, newTemporaryPassword, paidByDefault,
+  participantCode, payWindow, possibleDuplicates, tally,
 } from '../lib/fitForDutyRules.js';
 import {
   attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
 } from '../services/publicHealthRecords.js';
 import attendanceRouter from './public-health-attendance.js';
 import dashboardRouter from './public-health-dashboard.js';
+import screeningRouter from './public-health-screening.js';
 
 const router = express.Router();
-const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
+// Screening verifiers read participants as attendance staff do, and nothing else here.
+const READ = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_VERIFY);
 
 // The participant master record: every field a create, import or edit may
 // set, validated and cleaned the same way for all three.
@@ -251,14 +254,15 @@ router.put(
     body('attendance_percent').optional().isInt({ min: 1, max: 100 }).withMessage('Attendance needed is 1 to 100%.'),
     body('funding_account_reference').optional({ nullable: true }).isString().bail().trim()
       .matches(/^[ -~]{0,18}$/).withMessage('The funding account reference must use up to 18 standard characters.'),
+    body('participant_target').optional().isInt({ min: 1, max: 100000 }).withMessage('Expected participants is 1 to 100000.'),
   ],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const before = await loadProgrammeSettings();
-    const updates = collectUpdates(req.body, ['department_code', 'phase_weeks', 'attendance_percent', 'funding_account_reference']);
+    const updates = collectUpdates(req.body, ['department_code', 'phase_weeks', 'attendance_percent', 'funding_account_reference', 'participant_target']);
     if ('department_code' in updates) updates.department_code = updates.department_code ? String(updates.department_code).trim() : null;
     if ('funding_account_reference' in updates) updates.funding_account_reference ||= null;
-    for (const key of ['phase_weeks', 'attendance_percent']) if (key in updates) updates[key] = Number(updates[key]);
+    for (const key of ['phase_weeks', 'attendance_percent', 'participant_target']) if (key in updates) updates[key] = Number(updates[key]);
     if (Object.keys(updates).length) {
       const { clause, values } = buildUpdateAssignments({ ...updates, updated_by: req.user.id }, 0);
       await pool.query(`UPDATE public_health_settings SET ${clause}, updated_at = NOW() WHERE id = TRUE`, values);
@@ -277,11 +281,67 @@ router.put(
 );
 
 // ===== Participants =====
-// Everyone on the programme, with where they stand. Attendance staff get the
-// same list without bank details.
-router.get('/participants', STAFF, async (req, res) => {
+// Everyone on the programme, with where they stand. Attendance staff and
+// screening verifiers get the same list without bank details.
+router.get('/participants', READ, async (req, res) => {
   res.json(await loadParticipantSummaries(pool, { user: req.user }));
 });
+
+// ===== Possible duplicates =====
+
+/** Everyone, with the details duplicates are matched on (bank account decrypted). */
+async function matchableParticipants() {
+  const { rows } = await pool.query(
+    'SELECT id, participant_no, full_name, status, date_of_birth, phone, bank_bsb, bank_account_enc FROM public_health_participants ORDER BY participant_no');
+  return rows.map(({ bank_account_enc: enc, ...row }) => ({ ...row, bank_account: decryptSecret(enc) }));
+}
+const listed = ({ id, participant_no: no, full_name: name, status }) => ({ id, participant_code: participantCode(no), full_name: name, status });
+
+// Who a registration being typed may duplicate. A warning only: the officer decides.
+router.post(
+  '/participants/matches',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [...participantValidators(true), body('bank_account').optional({ nullable: true }).isString()],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const everyone = await matchableParticipants();
+    const byId = new Map(everyone.map((p) => [p.id, p]));
+    const matches = duplicatesOf({ ...participantFields(req.body), bank_account: req.body.bank_account }, everyone);
+    res.json(matches.map(({ id, reason }) => ({ ...listed(byId.get(id)), reason })));
+  }
+);
+
+// Groups of participants who look like the same person, less those an officer said are not.
+router.get('/participants/duplicates', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
+  const everyone = await matchableParticipants();
+  const byId = new Map(everyone.map((p) => [p.id, p]));
+  const { rows } = await pool.query('SELECT group_key FROM public_health_duplicate_dismissals');
+  const dismissed = new Set(rows.map((row) => row.group_key));
+  res.json(possibleDuplicates(everyone)
+    .filter((group) => !dismissed.has(group.key))
+    .map(({ key, reason, ids }) => ({ key, reason, participants: ids.map((id) => listed(byId.get(id))) })));
+});
+
+router.post(
+  '/participants/duplicates/dismiss',
+  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  [body('key').isString().bail().isLength({ min: 1, max: 4000 })],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const group = possibleDuplicates(await matchableParticipants()).find((g) => g.key === req.body.key);
+    if (!group) throw notFound('Those participants no longer match.');
+    await pool.query(
+      `INSERT INTO public_health_duplicate_dismissals (group_key, dismissed_by) VALUES ($1, $2)
+       ON CONFLICT (group_key) DO NOTHING`,
+      [group.key, req.user.id]
+    );
+    await recordAudit({
+      actor: req.user, action: 'public_health.participants.not_duplicates', entityType: 'public_health_participant',
+      metadata: { reason: group.reason, participant_ids: group.ids },
+    });
+    res.status(204).end();
+  }
+);
 
 router.post(
   '/participants',
@@ -380,12 +440,9 @@ router.post(
   }
 );
 
-// Excel identity checks also catch records registered before an external reference
-// was available. A name with no existing DOB needs an officer to check it.
-function excelImportName(value) {
-  return (value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).sort().join(' ');
-}
-
+// Excel identity checks (nameKey with the date of birth) also catch records
+// registered before an external reference was available. A name with no
+// existing DOB needs an officer to check it.
 router.post(
   '/participants/excel-import',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
@@ -419,7 +476,7 @@ router.post(
     const items = req.body.participants;
     const { rows: [{ today }] } = await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS today");
     for (const item of items) {
-      if (!excelImportName(item.full_name) || item.date_of_birth > item.enrolled_on || item.enrolled_on > today) {
+      if (!nameKey(item.full_name) || item.date_of_birth > item.enrolled_on || item.enrolled_on > today) {
         throw new ServiceError(422, `Row ${item.row}: check the name and registration dates.`);
       }
       if (Boolean(item.bank_bsb) !== Boolean(item.bank_account)) {
@@ -434,7 +491,7 @@ router.post(
       const { rows: existing } = await client.query('SELECT full_name, date_of_birth FROM public_health_participants');
       const identities = new Map();
       for (const person of existing) {
-        const name = excelImportName(person.full_name);
+        const name = nameKey(person.full_name);
         if (!identities.has(name)) identities.set(name, new Set());
         identities.get(name).add(person.date_of_birth);
       }
@@ -444,7 +501,7 @@ router.post(
       let created = 0;
       const skippedRows = [];
       for (const item of items) {
-        const name = excelImportName(item.full_name);
+        const name = nameKey(item.full_name);
         const dates = identities.get(name) || new Set();
         if (dates.has(null) || dates.has(item.date_of_birth)) {
           skippedRows.push(item.row);
@@ -1026,6 +1083,6 @@ router.post(
 );
 
 // Attendance: programmes, sessions, scanning, cards and the single participant record.
-router.use(attendanceRouter, dashboardRouter);
+router.use(attendanceRouter, dashboardRouter, screeningRouter);
 
 export default router;

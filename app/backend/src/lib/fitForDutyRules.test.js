@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, levelProgress, newCardCode, nextLevel, paidByDefault,
-  payWindow, phaseMet, readCardCode, registrationMissing, tally,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, duplicatesOf, levelProgress, nameKey, newCardCode, nextLevel,
+  paidByDefault, possibleDuplicates,
+  payWindow, phaseMet, readCardCode, registrationMissing, screeningStatus, tally,
 } from './fitForDutyRules.js';
 
 // Two programmes a week, each session worth a point, from Monday 2 November 2026.
@@ -143,6 +144,46 @@ describe('registration', () => {
   test('an emergency contact needs a name and a phone, or the entry made before they were separate', () => {
     assert.deepEqual(registrationMissing({ ...complete, emergency_contact_phone: null }), ['emergency contact']);
     assert.deepEqual(registrationMissing({ ...complete, emergency_contact_name: null, emergency_contact_phone: null, emergency_contact: 'Kin 557 9876' }), []);
+  });
+});
+
+describe('duplicates', () => {
+  const jane = { id: 'j1', full_name: 'Jane DOE', date_of_birth: '1990-05-06', phone: '+674 557 1234', bank_bsb: '064-000', bank_account: '1234 5678' };
+
+  test('names match whatever their case, punctuation, spacing or word order', () => {
+    assert.equal(nameKey('  Doe,  Jane '), nameKey('jane doe'));
+    assert.notEqual(nameKey('Jane Doe'), nameKey('Jane Dow'));
+  });
+
+  test('the same name and birthday, phone or bank account is a possible duplicate', () => {
+    const others = [
+      { id: 'a', full_name: 'Doe Jane', date_of_birth: '1990-05-06' },
+      { id: 'b', full_name: 'Someone Else', phone: '5571234' },
+      { id: 'c', full_name: 'Another', bank_bsb: '064000', bank_account: '12345678' },
+      { id: 'd', full_name: 'Jane Doe', date_of_birth: '1991-05-06', phone: '557 12', bank_account: '12345678' },
+    ];
+    assert.deepEqual(duplicatesOf(jane, others), [
+      { id: 'a', reason: 'name and date of birth' }, { id: 'b', reason: 'phone' }, { id: 'c', reason: 'bank account' },
+    ]);
+  });
+
+  test('a group is keyed by what is shared and who shares it', () => {
+    const groups = possibleDuplicates([jane, { id: 'j2', full_name: 'Other', phone: '557-1234' }, { id: 'x', full_name: 'Alone' }]);
+    assert.deepEqual(groups, [{ key: 'phone:j1,j2', reason: 'phone', ids: ['j1', 'j2'] }]);
+  });
+});
+
+describe('screening', () => {
+  const items = [{ id: 'bp' }, { id: 'eyes' }, { id: 'bloods' }];
+
+  test('screening is complete when every item on the checklist is done or not applicable', () => {
+    assert.deepEqual(screeningStatus(items, new Set(['bp', 'eyes', 'bloods'])), { total: 3, pending: 0, complete: true });
+    assert.deepEqual(screeningStatus(items, new Set(['bp'])), { total: 3, pending: 2, complete: false });
+  });
+
+  test('checks against items no longer on the checklist do not count, and no checklist screens nobody', () => {
+    assert.deepEqual(screeningStatus(items.slice(0, 1), new Set(['retired'])), { total: 1, pending: 1, complete: false });
+    assert.deepEqual(screeningStatus([], new Set()), { total: 0, pending: 0, complete: false });
   });
 });
 

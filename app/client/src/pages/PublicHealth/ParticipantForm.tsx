@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { Button, Modal, ModalActions } from '../../components/Ui';
@@ -7,7 +7,7 @@ import { todayIsoDate } from '../../lib/date';
 import { Field, FieldSet, INPUT } from './fields';
 import { LEVELS, departmentText, formatBsbInput } from '../../features/public-health/format';
 import type {
-  DepartmentProfile, PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode,
+  DepartmentProfile, PublicHealthDuplicateMatch, PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode,
 } from '../../features/public-health/types';
 
 const FIELDS = [
@@ -22,6 +22,8 @@ type FormState = Record<(typeof FIELDS)[number], string>;
  * Registers a participant, at the level the officer assigns, or edits their
  * master record. Officers only: it carries bank details. Blank fields are
  * sent as blank so a value can be cleared. Nothing about health is kept here.
+ * A new registration is first checked for possible duplicates; the officer
+ * sees who it matches and may register anyway.
  */
 export function ParticipantForm({ participant, onSaved, onClose }: {
   participant: PublicHealthParticipant | null;
@@ -42,7 +44,16 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
   }, []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const set = (key: keyof FormState) => (value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+  // Null until checked; any change to the details means checking again.
+  const [matches, setMatches] = useState<PublicHealthDuplicateMatch[] | null>(null);
+  const warning = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (matches?.length) warning.current?.scrollIntoView({ block: 'nearest' });
+  }, [matches]);
+  const set = (key: keyof FormState) => (value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setMatches(null);
+  };
   const text = (key: keyof FormState) => ({
     value: form[key],
     onChange: (e: { target: { value: string } }) => set(key)(e.target.value),
@@ -58,6 +69,11 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     setError('');
     try {
       const payload = Object.fromEntries(FIELDS.map((key) => [key, form[key].trim() || null]));
+      if (!participant && matches === null) {
+        const found = await apiClient.post<PublicHealthDuplicateMatch[]>('/public-health/participants/matches', payload);
+        setMatches(found);
+        if (found.length) return;
+      }
       const record = participant
         ? await apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${participant.id}`, payload)
         : await apiClient.post<PublicHealthParticipantRecord>('/public-health/participants', { ...payload, level });
@@ -168,10 +184,22 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
           </Field>
         </FieldSet>
 
+        {matches && matches.length > 0 && (
+          <div ref={warning} role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <p className="font-semibold">Possible duplicate</p>
+            <ul className="mt-1 space-y-0.5">
+              {matches.map((m) => (
+                <li key={`${m.id}-${m.reason}`}>
+                  <span className="font-mono">{m.participant_code}</span> {m.full_name}{m.status === 'inactive' ? ' (inactive)' : ''} · same {m.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
         <ModalActions>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button type="submit" loading={saving}>{participant ? 'Save details' : 'Register'}</Button>
+          <Button type="submit" loading={saving}>{participant ? 'Save details' : matches?.length ? 'Register anyway' : 'Register'}</Button>
         </ModalActions>
       </form>
     </Modal>

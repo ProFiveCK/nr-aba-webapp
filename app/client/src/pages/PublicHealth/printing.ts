@@ -6,7 +6,8 @@
 import { escapeHtml, printReport } from '../../lib/print';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import {
-  LEVELS, LEVEL_CHANGE_TEXT, METHOD_TEXT, ageFrom, attendedText, averageText, money, percentText, phaseText, registrationGap, share,
+  LEVELS, LEVEL_CHANGE_TEXT, METHOD_TEXT, ageFrom, attendedText, averageText, money, percentText, phaseText, registrationGap, screeningText,
+  share,
 } from '../../features/public-health/format';
 import { qrSvg } from './qr';
 import type {
@@ -90,6 +91,7 @@ export function printParticipantReport(record: PublicHealthParticipantRecord, { 
     ['Last attended', formatDate(record.last_attended_on)],
     ['Status', record.status === 'active' ? 'Active' : 'Inactive'],
     ['Registration', registrationGap(record) ?? 'Complete'],
+    ...(record.screening.total ? [['Screening', screeningText(record.screening) ?? ''] as [string, string]] : []),
   ];
   const phases = record.completed_phases.slice().reverse().map((p) =>
     `<tr><td>${p.number}</td><td>${formatDate(p.start)} – ${formatDate(p.end)}</td><td class="num">${attendedText(p)}</td>`

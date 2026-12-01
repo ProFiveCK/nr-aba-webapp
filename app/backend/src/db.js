@@ -1314,6 +1314,11 @@ export async function initSchema() {
         ADD COLUMN IF NOT EXISTS funding_account_reference TEXT
           CHECK (funding_account_reference ~ '^[ -~]{1,18}$' AND btrim(funding_account_reference) <> '')
     `);
+    // How many people the programme expects: the dashboard counts registrations against it.
+    await client.query(`
+      ALTER TABLE public_health_settings
+        ADD COLUMN IF NOT EXISTS participant_target INTEGER NOT NULL DEFAULT 640 CHECK (participant_target BETWEEN 1 AND 100000)
+    `);
     await client.query('INSERT INTO public_health_settings (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING');
 
     // A pay run keeps the attendance it was decided on, and which rows the
@@ -1342,6 +1347,47 @@ export async function initSchema() {
           ADD CONSTRAINT ${table}_${column}_fkey FOREIGN KEY (${column}) REFERENCES reviewers(id) ON DELETE SET NULL
       `);
     }
+
+    // The health screening checklist. Officers keep the list of items; staff
+    // with the verify tick record each participant's item as completed (on a
+    // date) or not applicable. No row is pending. Only the status, the date
+    // and who verified it are kept: results stay in the clinical system. An
+    // item taken off the list is retired, so the checks made against it stay.
+    // Possible duplicate participants an officer has checked and found to be
+    // different people. The key names the reason and the members, so a new
+    // match brings the group back.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_duplicate_dismissals (
+        group_key TEXT PRIMARY KEY,
+        dismissed_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        dismissed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_screening_items (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name TEXT NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 80),
+        retired_at TIMESTAMPTZ,
+        created_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ph_screening_items_name
+        ON public_health_screening_items (lower(name)) WHERE retired_at IS NULL
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_screening_checks (
+        participant_id UUID NOT NULL REFERENCES public_health_participants(id) ON DELETE CASCADE,
+        item_id UUID NOT NULL REFERENCES public_health_screening_items(id),
+        status TEXT NOT NULL CHECK (status IN ('completed', 'not_applicable')),
+        completed_on DATE,
+        verified_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (participant_id, item_id),
+        CHECK ((status = 'completed') = (completed_on IS NOT NULL))
+      );
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS audit_log (

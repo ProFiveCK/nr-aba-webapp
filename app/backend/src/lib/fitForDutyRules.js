@@ -2,7 +2,8 @@
  * Fit for Duty rules, in one place: which sessions count, when a participant
  * has done enough at their level to move up, who a pay run leaves out by
  * default, what a card code looks like, when bank details are good enough
- * to pay, and what a complete registration needs.
+ * to pay, what a complete registration needs, when screening is done, and
+ * which registrations look like the same person.
  *
  * The server applies these and sends the answers; the screens and printouts
  * show what they are given and never work any of it out again.
@@ -229,4 +230,67 @@ const REGISTRATION_NEEDS = [
 /** What a participant's registration is missing, with `bank_account` decrypted. Nothing missing: complete. */
 export function registrationMissing(participant) {
   return REGISTRATION_NEEDS.filter(([, met]) => !met(participant)).map(([item]) => item);
+}
+
+/** A name as compared for duplicates: case, punctuation, spacing and word order ignored. */
+export function nameKey(value) {
+  return (String(value ?? '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).sort().join(' ');
+}
+
+const digitsOf = (value) => String(value ?? '').replace(/\D/g, '');
+
+/**
+ * What two registrations of the same person would share: the name and date
+ * of birth, the phone number (its last 7 digits, so +674 makes no
+ * difference) or the bank account. `bank_account` is decrypted. Blank or
+ * partial details match nothing.
+ */
+export function duplicateKeys(p) {
+  const keys = [];
+  const name = nameKey(p.full_name);
+  if (name && p.date_of_birth) keys.push({ reason: 'name and date of birth', value: `${name}|${p.date_of_birth}` });
+  const phone = digitsOf(p.phone);
+  if (phone.length >= 7) keys.push({ reason: 'phone', value: phone.slice(-7) });
+  const bsb = digitsOf(p.bank_bsb);
+  const account = digitsOf(p.bank_account);
+  if (bsb.length === 6 && account.length >= 5) keys.push({ reason: 'bank account', value: `${bsb}|${account}` });
+  return keys;
+}
+
+/**
+ * Participants who share a name and date of birth, a phone or a bank
+ * account, one group for each thing shared. A group's key names its reason
+ * and members, so a group dismissed as "not a duplicate" comes back if
+ * someone else joins it.
+ */
+export function possibleDuplicates(participants) {
+  const groups = new Map();
+  for (const p of participants) {
+    for (const { reason, value } of duplicateKeys(p)) {
+      const shared = `${reason}|${value}`;
+      if (!groups.has(shared)) groups.set(shared, { reason, ids: [] });
+      groups.get(shared).ids.push(p.id);
+    }
+  }
+  return [...groups.values()]
+    .filter((group) => group.ids.length > 1)
+    .map(({ reason, ids }) => ({ key: `${reason}:${[...ids].sort().join(',')}`, reason, ids }));
+}
+
+/** The participants a new registration (`draft`) may duplicate, with what they share. */
+export function duplicatesOf(draft, participants) {
+  const wanted = new Set(duplicateKeys(draft).map(({ reason, value }) => `${reason}|${value}`));
+  return participants.flatMap((p) => duplicateKeys(p)
+    .filter(({ reason, value }) => wanted.has(`${reason}|${value}`))
+    .map(({ reason }) => ({ id: p.id, reason })));
+}
+
+/**
+ * Where a participant's screening stands against the current checklist
+ * (`items`), given the items already completed or not applicable for them
+ * (`checkedItemIds`). With no checklist, nobody is screened.
+ */
+export function screeningStatus(items, checkedItemIds) {
+  const pending = items.filter((item) => !checkedItemIds.has(item.id)).length;
+  return { total: items.length, pending, complete: items.length > 0 && pending === 0 };
 }

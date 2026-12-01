@@ -25,6 +25,7 @@ type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress'
  * The officer (manage) runs everything. Attendance staff (assess) see
  * participants, programmes and progress, scan cards and keep session
  * registers, but not bank details, level changes, pay runs or settings.
+ * Screening verifiers (verify) see participants and record their screening.
  */
 export function PublicHealthApp() {
   const { user } = useAuth();
@@ -32,10 +33,11 @@ export function PublicHealthApp() {
   const isManager = user?.permissions?.public_health_manage === true;
   const isStaff = user?.permissions?.public_health_assess === true;
   const isReviewer = user?.permissions?.public_health_review === true;
+  const isVerifier = user?.permissions?.public_health_verify === true;
   const attendance = isManager || isStaff;
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
-    { id: 'participants', label: 'Participants', show: attendance },
+    { id: 'participants', label: 'Participants', show: attendance || isVerifier },
     { id: 'dashboard', label: 'Dashboard', show: attendance },
     { id: 'programmes', label: 'Programmes', show: attendance },
     { id: 'check-in', label: 'Check-in', show: attendance },

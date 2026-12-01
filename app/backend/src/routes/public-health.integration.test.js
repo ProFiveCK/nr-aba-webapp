@@ -34,6 +34,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     await pool.query("DELETE FROM batch_archives_history WHERE transactions->>'fit4d_delete_test' = 'true'");
     await pool.query('DELETE FROM public_health_pay_periods');
     await pool.query('DELETE FROM public_health_participants');
+    await pool.query('DELETE FROM public_health_duplicate_dismissals');
   }
 
   async function addParticipant(name) {
@@ -135,6 +136,27 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.deepEqual(await missing(), []);
     const listed = (await call('GET', '/participants')).json.find((row) => row.id === id);
     assert.deepEqual([listed.registration_missing, listed.consent_on], [[], null]);
+  });
+
+  test('a registration warns of possible duplicates, and a group found to be different people stays dismissed until someone joins it', async () => {
+    const first = (await call('POST', '/participants', { full_name: 'Mary Rose', date_of_birth: '1980-01-02', phone: '557 1111' })).json.id;
+    const second = (await call('POST', '/participants', { full_name: 'Tom Rose', phone: '+674 5571111', bank_bsb: '064-000', bank_account: '11112222' })).json.id;
+
+    const warned = await call('POST', '/participants/matches', { full_name: 'ROSE, Mary', date_of_birth: '1980-01-02', bank_bsb: '064000', bank_account: '1111 2222' });
+    assert.equal(warned.status, 200);
+    assert.deepEqual(warned.json.map((m) => [m.id, m.reason]), [[first, 'name and date of birth'], [second, 'bank account']]);
+    assert.deepEqual((await call('POST', '/participants/matches', { full_name: 'Nobody Alike' })).json, []);
+
+    const [group] = (await call('GET', '/participants/duplicates')).json;
+    assert.equal(group.reason, 'phone');
+    assert.deepEqual(group.participants.map((p) => p.id).sort(), [first, second].sort());
+    assert.equal((await call('POST', '/participants/duplicates/dismiss', { key: group.key })).status, 204);
+    assert.deepEqual((await call('GET', '/participants/duplicates')).json, []);
+    assert.equal((await call('POST', '/participants/duplicates/dismiss', { key: 'phone:nobody' })).status, 404);
+
+    await call('POST', '/participants', { full_name: 'Kid Rose', phone: '5571111' });
+    const [again] = (await call('GET', '/participants/duplicates')).json;
+    assert.equal(again.participants.length, 3, 'a third person sharing the phone brings the group back');
   });
 
   test('the list and profile distinguish manual deactivation from a missing reason', async () => {

@@ -109,6 +109,10 @@ export const PERMISSIONS = {
   // changed. The officer tick (manage) covers this too.
   PUBLIC_HEALTH_ASSESS: 'public_health_assess',
   PUBLIC_HEALTH_REVIEW: 'public_health_review',
+  // Clinic staff: record each participant's screening items as completed or
+  // not applicable. Sees participants as attendance staff do, without bank
+  // details; officers can hold it too.
+  PUBLIC_HEALTH_VERIFY: 'public_health_verify',
   ADMIN: 'admin',
   // App-level access. A single `role` column could not express someone who is
   // simultaneously an ABA preparer, a reviewer and a banking officer; these can
@@ -174,6 +178,7 @@ export const CAPABILITY_CATALOGUE = [
       { key: PERMISSIONS.PUBLIC_HEALTH_ACCESS, label: 'Open the Fit for Duty app' },
       { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants, programmes, levels and pay runs' },
       { key: PERMISSIONS.PUBLIC_HEALTH_ASSESS, label: 'Take attendance (no bank details or pay runs)' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_VERIFY, label: 'Verify health screening' },
       { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review Fit for Duty payment batches' },
     ],
   },

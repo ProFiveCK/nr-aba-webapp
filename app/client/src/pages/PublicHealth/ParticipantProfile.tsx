@@ -6,18 +6,21 @@ import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
-import { formatDate } from '../../lib/date';
+import { AustralianDateInput } from '../../components/AustralianDateInput';
+import { formatDate, todayIsoDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
   LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveReason, money, phaseText, portalLink, registrationGap,
-  useFitForDutyAccess,
+  screeningText, useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
 import { LevelForm } from './LevelForm';
 import { ParticipantForm } from './ParticipantForm';
 import { printCards, printParticipantReport, printSignInSlip } from './printing';
-import type { PublicHealthParticipantRecord, PublicHealthPortalIssue } from '../../features/public-health/types';
+import type {
+  PublicHealthParticipantRecord, PublicHealthPortalIssue, PublicHealthScreeningCheck, PublicHealthScreeningStatus,
+} from '../../features/public-health/types';
 
 type Dialog = 'level' | 'edit';
 
@@ -31,13 +34,14 @@ export function ParticipantProfile() {
   const navigate = useNavigate();
   const { addToast } = useToast();
   const { confirm } = useConfirm();
-  const { isManager } = useFitForDutyAccess();
+  const { isManager, canTakeAttendance, canVerify } = useFitForDutyAccess();
   const [record, setRecord] = useState<PublicHealthParticipantRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [issued, setIssued] = useState<PublicHealthPortalIssue | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [completing, setCompleting] = useState<PublicHealthScreeningCheck | null>(null);
 
   const load = useCallback(async () => {
     setError('');
@@ -115,6 +119,16 @@ export function ParticipantProfile() {
       await load();
     } catch (err) {
       addToast((err as Error)?.message || 'The sign-in could not be set up.', 'error');
+    }
+  };
+
+  const setScreening = (check: PublicHealthScreeningCheck, status: PublicHealthScreeningStatus, completedOn: string | null = null) => act(
+    () => apiClient.put<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/screening/${check.item_id}`, { status, completed_on: completedOn }),
+    status === 'pending' ? `${check.name} set back to pending.` : `${check.name} recorded.`,
+  );
+  const undoScreening = async (check: PublicHealthScreeningCheck) => {
+    if (await confirm({ title: 'Set back to pending?', message: `${check.name} for ${record.full_name} goes back to pending.`, confirmLabel: 'Set to pending' })) {
+      await setScreening(check, 'pending');
     }
   };
 
@@ -207,6 +221,24 @@ export function ParticipantProfile() {
             )}
           </section>
 
+          {(record.screening_checks.length > 0 || isManager) && (
+            <section className="app-panel p-5 sm:p-6">
+              <SectionHead title="Screening" detail={screeningText(record.screening) ?? undefined} />
+              {record.screening_checks.length === 0 ? (
+                <p className="mt-3 text-sm text-gray-600">
+                  No checklist yet. <Link to="/fit-for-duty/settings#screening" className="font-semibold text-brand hover:underline">Set it up</Link>
+                </p>
+              ) : (
+                <ul className="mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200 text-sm">
+                  {record.screening_checks.map((check) => (
+                    <ScreeningRow key={check.item_id} check={check} canVerify={canVerify}
+                      onComplete={() => setCompleting(check)} onNotApplicable={() => setScreening(check, 'not_applicable')} onUndo={() => undoScreening(check)} />
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           <section className="app-panel p-5 sm:p-6">
             <SectionHead title="Attendance" detail={`${record.sessions_attended_total} session${record.sessions_attended_total === 1 ? '' : 's'}`} />
             {!record.attendance.length ? (
@@ -227,7 +259,9 @@ export function ParticipantProfile() {
                       {record.attendance.map((a) => (
                         <tr key={a.session_id}>
                           <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                            <Link to={`/fit-for-duty/sessions/${a.session_id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{formatDate(a.held_on)}</Link>
+                            {canTakeAttendance
+                              ? <Link to={`/fit-for-duty/sessions/${a.session_id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{formatDate(a.held_on)}</Link>
+                              : <span className="font-medium text-gray-900">{formatDate(a.held_on)}</span>}
                           </td>
                           <td className="px-3 py-2">{a.programme}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{a.points}</td>
@@ -330,6 +364,10 @@ export function ParticipantProfile() {
 
       {dialog === 'level' && <LevelForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
       {dialog === 'edit' && <ParticipantForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
+      {completing && (
+        <CompletedDialog check={completing} onClose={() => setCompleting(null)}
+          onSave={async (on) => { await setScreening(completing, 'completed', on); setCompleting(null); }} />
+      )}
       {issued && (
         <Modal title="Portal sign-in" description={record.full_name} onClose={() => setIssued(null)} closeLabel="Close" size="sm">
           <dl className="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm">
@@ -371,6 +409,68 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
       <dt className="text-gray-500">{label}</dt>
       <dd className="text-gray-900">{children}</dd>
     </div>
+  );
+}
+
+const SCREENING_TEXT: Record<PublicHealthScreeningStatus, string> = {
+  completed: 'Completed',
+  not_applicable: 'Not applicable',
+  pending: 'Pending',
+};
+
+function ScreeningRow({ check, canVerify, onComplete, onNotApplicable, onUndo }: {
+  check: PublicHealthScreeningCheck;
+  canVerify: boolean;
+  onComplete: () => void;
+  onNotApplicable: () => void;
+  onUndo: () => void;
+}) {
+  const pending = check.status === 'pending';
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5">
+      <span className="min-w-40 flex-1 font-medium text-gray-900">{check.name}</span>
+      <span className={pending ? 'font-semibold text-amber-700' : 'text-gray-800'}>
+        {SCREENING_TEXT[check.status]}{check.completed_on && ` ${formatDate(check.completed_on)}`}
+        {check.verified_by && <span className="block text-xs text-gray-500">{check.verified_by}</span>}
+      </span>
+      {canVerify && (
+        <span className="flex gap-3">
+          {pending ? (
+            <>
+              <button onClick={onComplete} className="wellness-row-action">Completed</button>
+              <button onClick={onNotApplicable} className="wellness-row-action">Not applicable</button>
+            </>
+          ) : <button onClick={onUndo} className="wellness-row-action">Undo</button>}
+        </span>
+      )}
+    </li>
+  );
+}
+
+function CompletedDialog({ check, onSave, onClose }: {
+  check: PublicHealthScreeningCheck;
+  onSave: (completedOn: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [on, setOn] = useState(todayIsoDate());
+  const [saving, setSaving] = useState(false);
+  return (
+    <Modal title={`${check.name} completed`} onClose={onClose} closeDisabled={saving} size="sm">
+      <form onSubmit={async (e) => {
+        e.preventDefault();
+        setSaving(true);
+        try { await onSave(on); } finally { setSaving(false); }
+      }}>
+        <label className="block text-sm font-medium text-gray-700">
+          Completed on
+          <AustralianDateInput value={on} onChange={(e) => setOn(e.target.value)} max={todayIsoDate()} name="completed_on" className="wellness-input mt-1 w-full" />
+        </label>
+        <ModalActions>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" loading={saving} disabled={!on}>Save</Button>
+        </ModalActions>
+      </form>
+    </Modal>
   );
 }
 

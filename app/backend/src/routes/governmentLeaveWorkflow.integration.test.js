@@ -527,7 +527,7 @@ describe('government common leave workflow and reviewed jobs',{skip:skipWithoutD
   await pool.query("CREATE FUNCTION synthetic_evidence_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='hr.gov.evidence.verified' THEN RAISE EXCEPTION 'synthetic evidence audit failure'; END IF; RETURN NEW; END; $$; CREATE TRIGGER synthetic_evidence_failure BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION synthetic_evidence_failure()");
   try{await assert.rejects(evidence(r.id),/synthetic evidence audit failure/);assert.equal((await pool.query('SELECT count(*)::int AS n FROM hr_gov_evidence_reviews')).rows[0].n,0);}finally{await pool.query('DROP TRIGGER synthetic_evidence_failure ON audit_log; DROP FUNCTION synthetic_evidence_failure()');}
   await evidence(r.id);await decide(r.id);assert.equal((await w.getRequest(pool,r.id)).status,'approved');
-  await pool.query('UPDATE hr_employees SET reviewer_id=$1 WHERE id=$2',[hr.id,employee.id]);const assisted=await w.submitRequest(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:{...application('special','2026-11-05'),assisted_reference:'Synthetic authorised assisted entry'}});await assert.rejects(evidence(assisted.id),/different HR officer/);
+  await pool.query('UPDATE hr_employees SET reviewer_id=$1 WHERE id=$2',[hr.id,employee.id]);const assisted=await w.submitRequest(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:application('special','2026-11-05'),assisted:true});await assert.rejects(evidence(assisted.id),/different HR officer/);
  });
  test('saving leave types does not let the HR officer approve leave themselves',async()=>{
   await w.saveLeaveTypes(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:{enabled_codes:['medical','special'],medical_history:[]}});assert.deepEqual((await w.configurationFor(pool,employee.id)).enabled_codes,['medical','special']);
@@ -564,10 +564,10 @@ describe('government common leave workflow and reviewed jobs',{skip:skipWithoutD
   assert.equal((await l.loadContext(pool,employee.id)).entitlements.find(e=>e.code==='medical').balance,'0.000000');
   const saved=(await w.getRequest(pool,r.id)).grant_snapshot;assert.equal(saved.medical_mode,'certificate');assert.equal(saved.medical_uncertified.committed_including_this_request,0);assert.equal(saved.medical_tracking.certified.approved_days,'10.000000');assert.equal(saved.medical_tracking.certified.pending_days,'0.000000');assert.equal(saved.medical_tracking.shared.balance,'0.000000');
  });
- test('pending uncertified occasions reserve the counter, cancellation frees it, and roster adjacency rejects split absences',async()=>{
+ test('pending uncertified occasions reserve the counter, cancellation frees it, and sick days in a row are noted, not refused',async()=>{
   const a=await submit(application('medical','2026-11-02')),b=await submit(application('medical','2026-11-04')),c=await submit(application('medical','2026-11-06'));
-  await assert.rejects(submit(application('medical','2026-11-10')),/already committed/);
-  await assert.rejects(submit({...application('medical','2026-11-09'),medical_mode:'certificate'},[{file_name:'synthetic.pdf',content_type:'application/pdf',byte_size:5,sha256:'example',file_data:Buffer.from('%PDF-')}]),/Adjacent/);
+  await assert.rejects(submit(application('medical','2026-11-10')),/sick days without an MC for this service year are used/);
+  const next_to=await w.previewRequest(pool,user(owner),employee.id,{...application('medical','2026-11-09'),medical_mode:'certificate'});assert.deepEqual(next_to.issues,[]);assert.deepEqual(next_to.warnings,['Next to sick leave without an MC (06/11/2026).']);
   await w.cancelRequest(pool,{user:user(owner),actor:owner,id:b.id,reason});const next=await submit(application('medical','2026-11-12'));assert.ok(next.id);await grant(a.id);await grant(c.id);
   const saved=(await w.getRequest(pool,a.id)).grant_snapshot;assert.equal(saved.medical_mode,'exemption');assert.equal(saved.medical_uncertified.committed_including_this_request,3);assert.equal(saved.medical_tracking.uncertified.approved_occasions,1);assert.equal(saved.medical_tracking.uncertified.pending_occasions,2);assert.equal(saved.medical_tracking.uncertified.remaining_occasions,0);
  });
@@ -780,7 +780,7 @@ assert.equal((await call(`/requests/${r.id}/pdf`,null,officers.chief_secretary.a
   const medical=(await l.loadContext(pool,employee.id)).entitlements.find(e=>e.code==='medical');
   await l.correctLedger(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:{entitlement_id:medical.id,amount:'-3',effective_date:'2026-10-07',event_key:randomUUID(),source_reference:'Synthetic corrected cutover subtracts three prior medical days',reason}});
   await configure(['medical'],history);
-  await assert.rejects(submit(application('medical')),/already committed/);
+  await assert.rejects(submit(application('medical')),/sick days without an MC for this service year are used/);
   const missing=application('medical');delete missing.medical_mode;assert.equal((await call('/preview',missing)).status,422);
   for(const mode of [undefined,'','not_applicable','unknown']) {
    const form=new FormData();for(const [key,value] of Object.entries({...application('medical'),medical_mode:mode}))if(value!==undefined)form.set(key,value);

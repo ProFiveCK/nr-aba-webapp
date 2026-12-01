@@ -66,7 +66,6 @@ const assert=require('node:assert/strict');
   assert.equal(await dialog.getByLabel('Currently approved end date').inputValue(),'18/11/2026');
   assert.equal(await dialog.getByLabel('Currently approved end date').getAttribute('readonly'),'');
   await dialog.getByLabel('Amendment personnel-file reference').fill('Personnel file authority');
-  await dialog.getByLabel('Employee early-return / cancellation authority').fill('Signed employee cancellation request');
   await dialog.getByRole('textbox',{name:/reason/i}).fill('Employee has cancelled the remaining approved leave.');
   await dialog.getByRole('button',{name:'Request leave cancellation',exact:true}).click();
   await dialog.waitFor({state:'hidden'});

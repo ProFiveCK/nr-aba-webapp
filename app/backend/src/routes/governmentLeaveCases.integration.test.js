@@ -45,7 +45,7 @@ describe('government event cases, financial commitments and amendments',{skip:sk
  });
  const doc={file_name:'synthetic-case.pdf',content_type:'application/pdf',byte_size:12,sha256:'synthetic-only-evidence',file_data:Buffer.from('%PDF-1.7\ntest')};
  const event=(code='official',start='2026-11-02',end=start)=>({request_id:randomUUID(),code,start_date:start,end_date:end,reason,event_reference:`Synthetic personnel event ${randomUUID()}`});
- async function caseSubmit(data=event(),by=owner,documents=[doc]){return c.submitCase(pool,{user:user(by),actor:by,employeeId:employee.id,data,documents});}
+ async function caseSubmit(data=event(),by=owner,documents=[doc]){return c.submitCase(pool,{user:user(by),actor:by,employeeId:employee.id,data,documents,assisted:by!==owner});}
  const generic={eligibility_confirmed:true};
  const official={...generic,allowance_amount:'250.00',allowance_reference:'Synthetic signed Minister-rate allowance',outside_republic:true,official_documents_verified:true,gazette_reference:'Synthetic signed official travel Gazette schedule'};
  const parental={...generic,parenthood_verified:true,sex_eligibility:'female',pregnancy_number:1,certificate_complete:true,fitness_certified:true,expected_birth_date:'2026-12-13',late_notice_authority_reference:'Synthetic Chief Secretary notice discretion'};
@@ -102,7 +102,7 @@ describe('government event cases, financial commitments and amendments',{skip:sk
   if(code==='teacher_recreation')await pool.query('UPDATE hr_employee_service_periods SET is_teacher=TRUE WHERE employee_id=$1',[employee.id]);
   if(['long_service','furlough'].includes(code))await oldService(code==='long_service'?'2019-01-01':'2010-01-01');
   const end=code==='maternity'?'2027-01-24':code==='paternity'?'2026-11-15':'2026-11-02',by=code==='attendance'?hr:owner;
-  const r=await c.submitCase(pool,{user:user(by),actor:by,employeeId:employee.id,data:{...event(code,'2026-11-02',end),event_reference:undefined,...(code==='attendance'?{assisted_reference:reason}:{})},documents:[doc],simpleApproval:true});
+  const r=await c.submitCase(pool,{user:user(by),actor:by,employeeId:employee.id,data:{...event(code,'2026-11-02',end),event_reference:undefined},documents:[doc],simpleApproval:true,assisted:code==='attendance'});
   const view=await w.requestView(pool,user(officers.division.account),r.id);
   assert.equal(view.simple_approval,true);assert.equal(view.stages.length,1);assert.equal(view.stages[0].label,'Supervisor');assert.equal(view.can_prepare,false);assert.equal(view.evidence_review_required,false);assert.equal(view.private_access,true);assert.equal(view.documents.length,1);
   await assert.rejects(decide(r.id),/Confirm the application details/);
@@ -125,6 +125,15 @@ describe('government event cases, financial commitments and amendments',{skip:sk
    assert.equal((await w.getRequest(pool,r.id)).grant_snapshot.evidence_review.assigned_approval,true);
   }
  });
+ test('sick leave without an MC next to other sick leave goes through with a note for the approver',async()=>{
+  await simpleRoute();
+  await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:{...application('medical','2026-11-04'),medical_mode:'certificate'},documents:[doc],simpleApproval:true});
+  const own=await call('/requests',application('medical','2026-11-05'),owner);assert.equal(own.status,201,JSON.stringify(own.body));
+  const view=await w.requestView(pool,user(officers.division.account),own.body.id);assert.deepEqual(view.review_summary.issues,['Without an MC and next to other sick leave (04/11/2026).']);assert.equal(view.applied_by,null);
+  assert.equal((await decide(own.body.id,{certification_confirmed:true})).status,'approved');
+  const assisted=await call('/employees/'+employee.id+'/assisted-requests',application('special','2026-11-06'),hr);assert.equal(assisted.status,201,JSON.stringify(assisted.body));
+  assert.equal((await w.requestView(pool,user(hr),assisted.body.id)).applied_by,hr.display_name);
+ });
  test('simple default is Supervisor and explicitly configured stages are retained for every type',async()=>{
   for(const code of ['medical','official','lwop','paternity']){
    const r=await (code==='medical'?w.submitRequest:c.submitCase)(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:code==='medical'?application(code):event(code),documents:[doc],simpleApproval:true});
@@ -142,7 +151,7 @@ describe('government event cases, financial commitments and amendments',{skip:sk
   assert.equal((await w.requestView(pool,user(hr),next.id)).stages.length,1);await decide(next.id,{certification_confirmed:true,case_details:{salary_percent:'50'}});
   assert.equal((await w.getRequest(pool,next.id)).grant_snapshot.case_determination.pay_segments[0].salary_percent,'50.000000');
   const original=await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:application('special','2026-10-26'),simpleApproval:true});await decide(original.id,{certification_confirmed:true});
-  const amendment=await c.submitCase(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:{...event('amendment','2026-10-26'),related_request_id:original.id,amendment_action:'cancel_grant',assisted_reference:reason},simpleApproval:true});
+  const amendment=await c.submitCase(pool,{user:user(hr),actor:hr,employeeId:employee.id,data:{...event('amendment','2026-10-26'),related_request_id:original.id,amendment_action:'cancel_grant'},simpleApproval:true,assisted:true});
   await decide(amendment.id,{certification_confirmed:true});assert.equal((await w.requestView(pool,user(hr),original.id)).amendment.action,'cancel_grant');
   assert.equal(Number((await pool.query("SELECT sum(amount)::text AS amount FROM hr_gov_ledger WHERE kind='reversal'")).rows[0].amount),1);
   // The amendment's retained form shows the Special leave it cancelled, not an unlisted "Amendment" type.
@@ -192,7 +201,7 @@ describe('government event cases, financial commitments and amendments',{skip:sk
  });
  test('HTTP employee and assisted submissions select simple approval server-side',async()=>{
   await simpleRoute();
-  for(const [path,data,by] of [['/cases',event('official'),owner],['/employees/'+employee.id+'/cases',{...event('lwop','2026-11-04'),assisted_reference:reason},hr],['/employees/'+employee.id+'/assisted-requests',{...application('special','2026-11-06'),assisted_reference:reason},hr]]){
+  for(const [path,data,by] of [['/cases',event('official'),owner],['/employees/'+employee.id+'/cases',event('lwop','2026-11-04'),hr],['/employees/'+employee.id+'/assisted-requests',application('special','2026-11-06'),hr]]){
    const result=await call(path,{...data,event_reference:undefined},by);assert.equal(result.status,201,JSON.stringify(result.body));const view=await w.requestView(pool,user(hr),result.body.id);assert.equal(view.simple_approval,true);assert.equal(view.stages.length,1);
   }
  });
@@ -215,14 +224,14 @@ describe('government event cases, financial commitments and amendments',{skip:sk
  });
  test('the current approver amends pending dates: days and hold are recalculated, documents kept, approval restarts',async()=>{
   await simpleRoute();const supervisor=officers.division.account;
-  const old=await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:application('recreation','2026-12-14','2026-12-16'),documents:[doc],simpleApproval:true});
-  const amend=(by,data={})=>call('/requests/'+old.id+'/amend',{request_id:randomUUID(),start_date:'2026-12-14',end_date:'2026-12-15',reason,...data},by);
+  const old=await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:application('recreation','2026-12-28','2026-12-30'),documents:[doc],simpleApproval:true});
+  const amend=(by,data={})=>call('/requests/'+old.id+'/amend',{request_id:randomUUID(),start_date:'2026-12-28',end_date:'2026-12-29',reason,...data},by);
   assert.equal((await amend(owner)).status,403);assert.equal((await amend(officers.department.account)).status,403);
-  assert.equal((await amend(supervisor,{end_date:'2026-12-16'})).status,400);
+  assert.equal((await amend(supervisor,{end_date:'2026-12-30'})).status,400);
   const amended=await amend(supervisor);assert.equal(amended.status,201,JSON.stringify(amended.body));
   const held=async()=>(await pool.query("SELECT COALESCE(sum(h.amount),0)::numeric AS n FROM hr_gov_reservations h JOIN hr_gov_reservation_requests r ON r.id=h.request_id WHERE r.status='held' AND r.employee_id=$1",[employee.id])).rows[0].n;
   assert.equal((await w.getRequest(pool,old.id)).status,'cancelled');assert.equal(Number(await held()),2);
-  const view=await w.requestView(pool,user(supervisor),amended.body.id);assert.equal(view.end_date,'2026-12-15');assert.equal(Number(view.charge),2);assert.equal(view.documents.length,1);assert.equal(view.stage_index,0);assert.equal(view.short_notice,null);
+  const view=await w.requestView(pool,user(supervisor),amended.body.id);assert.equal(view.end_date,'2026-12-29');assert.equal(Number(view.charge),2);assert.equal(view.documents.length,1);assert.equal(view.stage_index,0);assert.equal(view.short_notice,null);
   assert.equal((await decide(amended.body.id,{certification_confirmed:true})).status,'approved');assert.equal(Number(await held()),0);
  });
  test('extended LWOP has the same Supervisor route with an explicit basis and zero pay',async()=>{
@@ -376,7 +385,7 @@ describe('government event cases, financial commitments and amendments',{skip:sk
   await assert.rejects(caseSubmit(event('attendance')),e=>e.status===403);const attendance=await caseSubmit({...event('attendance','2026-10-07'),assisted_reference:'Synthetic reviewed employee attendance response'},hr,[]);await determine(attendance.id,{...generic,outcome:'reviewed_unpaid',due_process_reference:'Synthetic evidence and employee response determination'},'0');await grant(attendance.id);assert.equal((await w.requestView(pool,user(hr),attendance.id)).tasks.length,0);
  });
  test('assisted continuation atomically releases old hold, preserves decisions and reroutes with every approval required again',async()=>{
-  const r=await submit(application('recreation','2026-11-16'));await decide(r.id);const continued=await c.continueRequest(pool,{user:user(hr),actor:hr,id:r.id,data:{request_id:randomUUID(),source_reference:'Synthetic employee-authorised route correction',reason}});assert.equal((await w.getRequest(pool,r.id)).status,'cancelled');const next=await w.requestView(pool,user(hr),continued.id);assert.equal(next.stage_index,0);assert.ok(next.stages.every(s=>!s.decision));assert.equal(next.assisted_entry,true);assert.equal((await l.loadContext(pool,employee.id)).entitlements.find(e=>e.code==='recreation').held,'1.000000');await grant(continued.id);
+  const r=await submit(application('recreation','2026-11-16'));await decide(r.id);const continued=await c.continueRequest(pool,{user:user(hr),actor:hr,id:r.id,data:{request_id:randomUUID(),source_reference:'Synthetic employee-authorised route correction',reason}});assert.equal((await w.getRequest(pool,r.id)).status,'cancelled');const next=await w.requestView(pool,user(hr),continued.id);assert.equal(next.stage_index,0);assert.ok(next.stages.every(s=>!s.decision));assert.equal(next.applied_by,hr.display_name);assert.equal((await l.loadContext(pool,employee.id)).entitlements.find(e=>e.code==='recreation').held,'1.000000');await grant(continued.id);
  });
  test('case privacy, route authority revocation, evidence changes and transaction audit failure fail closed',async()=>{
   const r=await caseSubmit();await determine(r.id,official);const divisionView=await w.requestView(pool,user(officers.division.account),r.id);assert.equal(divisionView.reason,null);assert.equal(divisionView.determination.facts,undefined);assert.deepEqual(divisionView.documents,[]);assert.equal((await call(`/requests/${r.id}/pdf`,null,officers.division.account)).status,404);

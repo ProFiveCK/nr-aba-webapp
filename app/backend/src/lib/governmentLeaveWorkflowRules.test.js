@@ -14,9 +14,9 @@ test('medical adjacency uses the approved scheduled-day definition, including we
 test('uncertified counter counts baseline and pending holds; adjacent certified requests cannot silently extend an exemption',()=>{
  const c=context(),config={medical_period_start:'2026-01-01',medical_history:[{start_date:'2026-02-02',end_date:'2026-02-02',uncertified:true,period_start:'2026-01-01'}]},result={charge:'1.000000',allocations:[{entitlement_id:'medical'}],segments:[{policy_version_id:'policy'}]},input={code:'medical',start_date:'2026-11-06',end_date:'2026-11-06',medical_mode:'exemption'};
  const history=[{start_date:'2026-03-02',end_date:'2026-03-02',uncertified:true,period_start:'2026-01-01'},{start_date:'2026-04-02',end_date:'2026-04-02',uncertified:true,period_start:'2026-01-01'}];
- assert.match(medicalAssessment(c,config,input,result,history).issues.join(),/already committed/);
- assert.match(medicalAssessment(c,config,{...input,start_date:'2026-11-09',end_date:'2026-11-09',medical_mode:'certificate'},result,[{start_date:'2026-11-06',end_date:'2026-11-06',uncertified:true,period_start:'2026-01-01'}]).issues.join(),/Adjacent/);
- assert.match(medicalAssessment(c,config,{...input,end_date:'2026-11-09'},result).issues.join(),/one calendar date/);
+ assert.match(medicalAssessment(c,config,input,result,history).issues.join(),/sick days without an MC for this service year are used/);
+ assert.deepEqual(medicalAssessment(c,config,{...input,start_date:'2026-11-09',end_date:'2026-11-09',medical_mode:'certificate'},result,[{start_date:'2026-11-06',end_date:'2026-11-06',uncertified:true,period_start:'2026-01-01'}]).notes,['Next to sick leave without an MC (06/11/2026).']);
+ assert.match(medicalAssessment(c,config,{...input,end_date:'2026-11-09'},result).issues.join(),/one day only/);
 });
 
 test('Medical assessment rejects missing or inapplicable certificate status before allowing a request',()=>{
@@ -28,11 +28,11 @@ test('verified single-shift exception charges roster days while old approvals ke
  const c=context();c.bases[0].schedule_mode='roster';c.rosters=[{day:'2026-11-06',paid_hours:'12',policy_days:'1.5'}];
  const config={medical_rule:'single_verified_shift_nonadjacent_scheduled_days',medical_period_start:'2026-01-01',medical_history:[]},input={code:'medical',start_date:'2026-11-06',end_date:'2026-11-06',medical_mode:'exemption'},result={charge:'1.500000',allocations:[{entitlement_id:'medical'}],segments:[{policy_version_id:'policy'}]};
  assert.deepEqual(medicalAssessment(c,config,input,result).issues,[]);
- assert.match(medicalAssessment(c,{...config,medical_rule:'single_calendar_date_nonadjacent_scheduled_days'},input,result).issues.join(),/exactly one policy day/);
- assert.match(medicalAssessment(c,config,input,{...result,charge:'1.000000'}).issues.join(),/verified roster shift/);
- c.rosters=[];assert.match(medicalAssessment(c,config,input,result).issues.join(),/verified roster shift/);
- c.rosters=[{day:'2026-11-06',paid_hours:'12',policy_days:'2.5'}];assert.match(medicalAssessment(c,config,input,{...result,charge:'2.500000'}).issues.join(),/verified roster shift/);
- c.rosters=[{day:'2026-11-06',paid_hours:'12',policy_days:'1.5'}];const history=[1,2,3].map(n=>({start_date:`2026-0${n}-05`,end_date:`2026-0${n}-05`,uncertified:true,period_start:'2026-01-01'}));assert.match(medicalAssessment(c,config,input,result,history).issues.join(),/already committed/);
+ assert.match(medicalAssessment(c,{...config,medical_rule:'single_calendar_date_nonadjacent_scheduled_days'},input,result).issues.join(),/one day only/);
+ assert.match(medicalAssessment(c,config,input,{...result,charge:'1.000000'}).issues.join(),/one rostered shift/);
+ c.rosters=[];assert.match(medicalAssessment(c,config,input,result).issues.join(),/one rostered shift/);
+ c.rosters=[{day:'2026-11-06',paid_hours:'12',policy_days:'2.5'}];assert.match(medicalAssessment(c,config,input,{...result,charge:'2.500000'}).issues.join(),/one rostered shift/);
+ c.rosters=[{day:'2026-11-06',paid_hours:'12',policy_days:'1.5'}];const history=[1,2,3].map(n=>({start_date:`2026-0${n}-05`,end_date:`2026-0${n}-05`,uncertified:true,period_start:'2026-01-01'}));assert.match(medicalAssessment(c,config,input,result,history).issues.join(),/are used/);
 });
 
 test('dates without entered holidays retain scheduled-day Medical adjacency and entered holidays',()=>{
@@ -40,4 +40,12 @@ test('dates without entered holidays retain scheduled-day Medical adjacency and 
  assert.equal(separatedMedicalDates(c,'2026-11-06','2026-11-10'),true);
  assert.equal(separatedMedicalDates(c,'2026-11-06','2026-11-09'),false);
  c.calendars=[{effective_from:'2026-11-09',effective_to:'2026-11-09',holidays:[{date:'2026-11-09'}]}];assert.equal(separatedMedicalDates(c,'2026-11-06','2026-11-10'),false);
+});
+
+test('sick leave without an MC next to other sick leave is a note naming the dates, not a blocker',()=>{
+ const c=context(),config={medical_period_start:'2026-01-01',medical_history:[]},result={charge:'1.000000',allocations:[{entitlement_id:'medical'}],segments:[{policy_version_id:'policy'}]};
+ const input={code:'medical',start_date:'2026-11-20',end_date:'2026-11-20',medical_mode:'exemption'},history=[{start_date:'2026-11-18',end_date:'2026-11-19',uncertified:false,period_start:'2026-01-01'}];
+ const next=medicalAssessment(c,config,input,result,history);
+ assert.deepEqual(next.issues,[]);assert.deepEqual(next.notes,['Without an MC and next to other sick leave (18/11/2026 to 19/11/2026).']);
+ assert.match(medicalAssessment(c,config,{...input,start_date:'2026-11-19',end_date:'2026-11-19'},result,history).issues.join(),/overlap sick leave already recorded \(18\/11\/2026 to 19\/11\/2026\)/);
 });

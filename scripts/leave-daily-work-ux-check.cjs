@@ -73,7 +73,6 @@ const assert = require('node:assert/strict');
   await page.getByLabel('Leave type', { exact: true }).selectOption('recreation');
   await page.getByLabel('Choose date for start date').fill('2026-11-16');
   await page.getByLabel('Choose date for end date').fill('2026-11-18');
-  await page.getByLabel('Employee request / assisted-entry authority').fill('Signed employee request');
   await page.getByLabel('Reason for leave').fill('Employee authorised family leave.');
   await page.getByRole('button', { name: 'Submit application', exact: true }).click();
   await page.getByRole('heading', { name: 'Apply on behalf of an employee' }).waitFor({ state: 'hidden' });

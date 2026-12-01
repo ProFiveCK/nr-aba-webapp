@@ -34,30 +34,36 @@ export function singleMedicalShiftCharge(context,date,charge){
  return !!roster&&Number(roster.paid_hours)>0&&units(roster.policy_days)>0n&&units(roster.policy_days)<=2000000n&&units(charge)===units(roster.policy_days);
 }
 
+const day=date=>date.split('-').reverse().join('/');
+const dates=r=>r.start_date===r.end_date?day(r.start_date):`${day(r.start_date)} to ${day(r.end_date)}`;
+
+// input.medical_override: Central HR allowed sick leave next to other sick leave.
 export function medicalAssessment(context,config,input,result,history=[]) {
   if(input.code!=='medical')return {issues:[],exemptions_used:0};
   const issues=[];
-  if(!['certificate','exemption'].includes(input.medical_mode))issues.push('Choose with MC or without MC for Medical leave.');
+  if(!['certificate','exemption'].includes(input.medical_mode))issues.push('Choose with MC or without MC.');
   const account=context.entitlements.find(e=>e.id===result.allocations[0]?.entitlement_id);
-  if(account?.opening_id&&config.medical_period_start!==account.period_start)issues.push('HR must certify medical history for this opening service year before applying.');
+  if(account?.opening_id&&config.medical_period_start!==account.period_start)issues.push('HR must enter this service year\'s earlier sick leave before sick leave can be applied.');
   const baseline=config.medical_period_start===account?.period_start?config.medical_history:[];
   const records=[...baseline,...history];
   const exemption=input.medical_mode==='exemption';
   const used=records.filter(r=>r.uncertified&&r.period_start===account?.period_start).length;
   const policy=context.policies.find(p=>p.id===result.segments[0]?.policy_version_id);
+  const limit=policy?.rules.medical_uncertified_occasions??0;
   const shiftRule=config.medical_rule==='single_verified_shift_nonadjacent_scheduled_days';
   const hourly=input.duration_unit==='hours'&&result.requested_hours>0&&result.requested_hours<=result.segments[0]?.scheduled_hours&&units(result.charge)>0n;
   const validCharge=hourly?true:shiftRule?singleMedicalShiftCharge(context,input.start_date,result.charge):units(result.charge)===1000000n;
-  if(exemption&&(input.start_date!==input.end_date||!validCharge||result.allocations.length!==1))issues.push(shiftRule?'The approved exemption covers one calendar date and its verified roster shift (or an hourly part of that shift). Attach a certificate or use an assisted case.':'The approved exemption covers one calendar date and exactly one policy day (or an hourly part of that day). Attach a certificate or use an assisted case.');
-  if(exemption&&used>=(policy?.rules.medical_uncertified_occasions??0))issues.push('The uncertified single-day allowance is already committed. A certificate is required.');
+  if(exemption&&(input.start_date!==input.end_date||!validCharge||result.allocations.length!==1))issues.push(shiftRule?'Sick leave without an MC is for one rostered shift only. Choose with MC for longer.':'Sick leave without an MC is for one day only. Choose with MC for longer.');
+  if(exemption&&used>=limit)issues.push(limit?`All ${limit} sick days without an MC for this service year are used. Choose with MC.`:'Sick leave without an MC is not allowed. Choose with MC.');
   for(const record of records) {
     if(!(exemption||record.uncertified))continue;
-    if(input.start_date<=record.end_date&&input.end_date>=record.start_date) {issues.push('This absence overlaps recorded medical history.');continue;}
+    if(input.start_date<=record.end_date&&input.end_date>=record.start_date) {issues.push(`These dates overlap sick leave already recorded (${dates(record)}).`);continue;}
+    if(input.medical_override===true)continue;
     const left=input.end_date<record.start_date?input.end_date:record.end_date;
     const right=input.end_date<record.start_date?record.start_date:input.start_date;
     const separated=separatedMedicalDates(context,left,right);
-    if(separated===null)issues.push('Medical adjacency needs verified calendar/schedule coverage or an assisted determination.');
-    else if(!separated)issues.push('Adjacent medical absences cannot use a single-day exemption. Cancel pending items and submit the combined certified absence, or request an assisted amendment.');
+    if(separated===null)issues.push(`The work days between these dates and sick leave on ${dates(record)} are not set up. Ask HR to allow it.`);
+    else if(!separated)issues.push(exemption?`Sick leave without an MC can't be next to other sick leave (${dates(record)}). Choose with MC or annual leave, or ask HR to allow it.`:`This is next to sick leave without an MC (${dates(record)}). Sick days in a row all need an MC, or ask HR to allow it.`);
   }
   return {issues:[...new Set(issues)],exemptions_used:used};
 }

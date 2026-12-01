@@ -210,7 +210,6 @@ const until = async (test, message) => {
         await page.getByLabel('From date', { exact: true }).fill('16/11/2026');
         await page.getByLabel('To date', { exact: true }).fill('17/11/2026');
         assert.equal(await page.getByLabel('Event or personnel-file reference', { exact: true }).count(), 0);
-        await page.getByLabel('Employee request / assisted-entry authority', { exact: true }).fill('Signed employee authority');
         await page.getByLabel('Reason for leave', { exact: true }).fill('Verified official leave request.');
         await page.getByRole('button', { name: 'Submit application', exact: true }).evaluate(button => { button.click(); button.click(); });
         await page.getByRole('alert').filter({ hasText: 'Please verify these dates.' }).waitFor();

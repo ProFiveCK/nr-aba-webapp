@@ -16,7 +16,8 @@ export function useFitForDutyAccess() {
   const { user } = useAuth();
   const isManager = user?.permissions?.public_health_manage === true;
   const isStaff = user?.permissions?.public_health_assess === true;
-  return { isManager, canTakeAttendance: isManager || isStaff };
+  const canVerify = user?.permissions?.public_health_verify === true;
+  return { isManager, canTakeAttendance: isManager || isStaff, canVerify };
 }
 
 /** Why an inactive participant is inactive; null when they are active. */
@@ -25,6 +26,12 @@ export function inactiveReason(participant: PublicHealthParticipant) {
   return participant.inactive_reason === 'deactivated' ? 'Manually deactivated'
     : participant.inactive_reason === 'older_excel_import' ? 'Earlier Excel import'
     : 'No reason recorded';
+}
+
+/** "Screened" or "2 pending"; null when there is no screening checklist. */
+export function screeningText(screening: PublicHealthParticipant['screening']) {
+  if (!screening.total) return null;
+  return screening.complete ? 'Screened' : `${screening.pending} pending`;
 }
 
 /** "Missing phone, bank details"; null when the registration is complete. */

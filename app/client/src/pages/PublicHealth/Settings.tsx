@@ -2,11 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
+import { useConfirm } from '../../contexts/useConfirm';
 import { LoadingState } from '../../components/Ui';
 import { HEADER_PRESETS } from '../../lib/constants';
 import { LEVELS, portalLink } from '../../features/public-health/format';
 import { INPUT, LevelBadge } from './fields';
-import type { PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
+import type { PublicHealthScreeningItem, PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
 
 const SOURCE = HEADER_PRESETS['CBA-RON'];
 
@@ -25,19 +26,27 @@ export function SettingsPanel() {
   const [reference, setReference] = useState('');
   const [savedReference, setSavedReference] = useState('');
   const [savingReference, setSavingReference] = useState(false);
+  const [screeningItems, setScreeningItems] = useState<PublicHealthScreeningItem[]>([]);
+  const [expected, setExpected] = useState('');
+  const [savedExpected, setSavedExpected] = useState('');
+  const [savingExpected, setSavingExpected] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [tierRows, settings] = await Promise.all([
+      const [tierRows, settings, items] = await Promise.all([
         apiClient.get<PublicHealthTier[]>('/public-health/tiers'),
         apiClient.get<PublicHealthSettings>('/public-health/settings'),
+        apiClient.get<PublicHealthScreeningItem[]>('/public-health/screening-items'),
       ]);
       setTiers(tierRows || []);
+      setScreeningItems(items || []);
       setDeptCode(settings?.department_code ?? '');
       setSavedDept(settings?.department_code ?? '');
       setReference(settings?.funding_account_reference ?? '');
       setSavedReference(settings?.funding_account_reference ?? '');
+      setExpected(String(settings.participant_target));
+      setSavedExpected(String(settings.participant_target));
       const current = { phase_weeks: String(settings.phase_weeks), attendance_percent: String(settings.attendance_percent) };
       setRule(current);
       setSavedRule(current);
@@ -53,7 +62,7 @@ export function SettingsPanel() {
   }, [load]);
 
   useEffect(() => {
-    if (!loading && hash === '#payment-details') document.getElementById('payment-details')?.scrollIntoView();
+    if (!loading && hash) document.getElementById(hash.slice(1))?.scrollIntoView();
   }, [hash, loading]);
 
   const saveTiers = async () => {
@@ -116,6 +125,20 @@ export function SettingsPanel() {
       setSavingRule(false);
     }
   };
+  const saveExpected = async () => {
+    setSavingExpected(true);
+    try {
+      const saved = await apiClient.put<PublicHealthSettings>('/public-health/settings', { participant_target: Number(expected) });
+      setExpected(String(saved.participant_target));
+      setSavedExpected(String(saved.participant_target));
+      addToast('Saved.', 'success');
+    } catch (err) {
+      addToast((err as Error)?.message || 'The number could not be saved.', 'error');
+    } finally {
+      setSavingExpected(false);
+    }
+  };
+
   const ruleChanged = rule.phase_weeks !== savedRule.phase_weeks || rule.attendance_percent !== savedRule.attendance_percent;
 
   const setTier = (code: PublicHealthTierCode, value: string) => {
@@ -191,6 +214,19 @@ export function SettingsPanel() {
       </section>
 
       <section className="app-panel p-6">
+        <h2 className="text-lg font-semibold text-gray-900">Expected participants</h2>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input type="number" min={1} max={100000} aria-label="Expected participants" value={expected}
+            onChange={(e) => setExpected(e.target.value)} className={`${INPUT} w-28 tabular-nums`} />
+          <button onClick={saveExpected} disabled={savingExpected || expected === savedExpected || !(Number(expected) >= 1)} className="toolbar-button wellness-primary">
+            {savingExpected ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </section>
+
+      <ScreeningChecklist items={screeningItems} onChange={setScreeningItems} />
+
+      <section className="app-panel p-6">
         <h2 className="text-lg font-semibold text-gray-900">Participant portal</h2>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <code className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-900">{portalLink()}</code>
@@ -244,5 +280,88 @@ export function SettingsPanel() {
       </section>
 
     </div>
+  );
+}
+
+/**
+ * The screening items each participant is checked against. Officers add,
+ * rename and remove them; a removed item keeps the checks already recorded.
+ */
+function ScreeningChecklist({ items, onChange }: { items: PublicHealthScreeningItem[]; onChange: (items: PublicHealthScreeningItem[]) => void }) {
+  const { addToast } = useToast();
+  const { confirm } = useConfirm();
+  const [name, setName] = useState('');
+  const [adding, setAdding] = useState(false);
+
+  const add = async () => {
+    setAdding(true);
+    try {
+      const item = await apiClient.post<PublicHealthScreeningItem>('/public-health/screening-items', { name: name.trim() });
+      onChange([...items, item]);
+      setName('');
+    } catch (err) {
+      addToast((err as Error)?.message || 'The item could not be added.', 'error');
+    } finally {
+      setAdding(false);
+    }
+  };
+  const rename = async (item: PublicHealthScreeningItem, next: string) => {
+    try {
+      const saved = await apiClient.patch<PublicHealthScreeningItem>(`/public-health/screening-items/${item.id}`, { name: next.trim() });
+      onChange(items.map((i) => (i.id === item.id ? saved : i)));
+      addToast('Renamed.', 'success');
+      return true;
+    } catch (err) {
+      addToast((err as Error)?.message || 'The item could not be renamed.', 'error');
+      return false;
+    }
+  };
+  const remove = async (item: PublicHealthScreeningItem) => {
+    if (!(await confirm({ title: 'Remove item?', message: `${item.name} comes off every participant's checklist. Checks already recorded are kept.`, confirmLabel: 'Remove', tone: 'danger' }))) return;
+    try {
+      await apiClient.delete(`/public-health/screening-items/${item.id}`);
+      onChange(items.filter((i) => i.id !== item.id));
+    } catch (err) {
+      addToast((err as Error)?.message || 'The item could not be removed.', 'error');
+    }
+  };
+
+  return (
+    <section id="screening" className="app-panel scroll-mt-4 p-6">
+      <h2 className="text-lg font-semibold text-gray-900">Screening checklist</h2>
+      {items.length > 0 && (
+        <ul className="mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200">
+          {items.map((item) => <ScreeningItemRow key={item.id} item={item} onRename={rename} onRemove={remove} />)}
+        </ul>
+      )}
+      <form className="mt-4 flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+        <input aria-label="New screening item" value={name} onChange={(e) => setName(e.target.value)} maxLength={80}
+          placeholder="e.g. Blood pressure" className="wellness-input w-full max-w-xs" />
+        <button type="submit" disabled={adding || !name.trim()} className="toolbar-button wellness-primary">{adding ? 'Adding…' : 'Add item'}</button>
+      </form>
+    </section>
+  );
+}
+
+function ScreeningItemRow({ item, onRename, onRemove }: {
+  item: PublicHealthScreeningItem;
+  onRename: (item: PublicHealthScreeningItem, name: string) => Promise<boolean>;
+  onRemove: (item: PublicHealthScreeningItem) => void;
+}) {
+  const [name, setName] = useState(item.name);
+  const [saving, setSaving] = useState(false);
+  const changed = name.trim() !== item.name && name.trim() !== '';
+  return (
+    <li className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+      <input aria-label={`Name of ${item.name}`} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} className="wellness-input min-w-0 flex-1" />
+      {changed && (
+        <button disabled={saving} className="wellness-row-action" onClick={async () => {
+          setSaving(true);
+          if (!(await onRename(item, name))) setName(item.name);
+          setSaving(false);
+        }}>Save</button>
+      )}
+      <button onClick={() => onRemove(item)} className="text-xs font-semibold text-rose-700 hover:underline">Remove</button>
+    </li>
   );
 }

@@ -5,13 +5,14 @@
  *
  * The participant list, the single record and a scan's reply share this one
  * loader, so they can never disagree about who is ready, not attending or
- * missing registration details.
+ * missing registration details or screening.
  */
 import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, registrationMissing, tally,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, registrationMissing,
+  screeningStatus, tally,
 } from '../lib/fitForDutyRules.js';
 
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
@@ -22,15 +23,38 @@ export const canManage = (user) => user?.permissions?.[PERMISSIONS.PUBLIC_HEALTH
 /** The programme-wide settings: one row, read by the pay runs, the ABA upload and the level rule. */
 export async function loadProgrammeSettings(db = pool) {
   const { rows: [row] } = await db.query(
-    'SELECT department_code, phase_weeks, attendance_percent, funding_account_reference, updated_at FROM public_health_settings WHERE id = TRUE'
+    'SELECT department_code, phase_weeks, attendance_percent, funding_account_reference, participant_target, updated_at FROM public_health_settings WHERE id = TRUE'
   );
   return {
     department_code: row?.department_code ?? null,
     phase_weeks: row?.phase_weeks ?? 12,
     attendance_percent: row?.attendance_percent ?? 100,
     funding_account_reference: row?.funding_account_reference ?? null,
+    participant_target: row?.participant_target ?? 640,
     updated_at: row?.updated_at ?? null,
   };
+}
+
+/** The screening checklist as it stands: the items not retired, in the order they were added. */
+export async function loadScreeningItems(db = pool) {
+  const { rows } = await db.query(
+    'SELECT id, name FROM public_health_screening_items WHERE retired_at IS NULL ORDER BY created_at, name'
+  );
+  return rows;
+}
+
+/** `{ participant_id: Set(item_id) }`: the items each participant has completed or does not need. */
+async function checkedItems(db, participantId = null) {
+  const { rows } = await db.query(
+    'SELECT participant_id, item_id FROM public_health_screening_checks WHERE ($1::uuid IS NULL OR participant_id = $1)',
+    [participantId]
+  );
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.participant_id)) map.set(row.participant_id, new Set());
+    map.get(row.participant_id).add(row.item_id);
+  }
+  return map;
 }
 
 /**
@@ -126,6 +150,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
   const earliest = rows.reduce((min, row) => (row.level_since && row.level_since < min ? row.level_since : min), fortnight);
   const sessions = await heldSessions(db, earliest, today);
   const attended = await attendanceBy(db, sessions.map((s) => s.id), participantId);
+  const [screeningItems, checked] = await Promise.all([loadScreeningItems(db), checkedItems(db, participantId)]);
   const manager = canManage(user);
 
   return rows.map((row) => {
@@ -141,6 +166,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       allowance: Number(row.allowance),
       bank_ready: bankDetailsComplete(row.bank_bsb, bankAccount),
       registration_missing: registrationMissing({ ...row, bank_account: bankAccount }),
+      screening: screeningStatus(screeningItems, checked.get(row.id) || new Set()),
       ...levelProgress({
         level: row.current_level,
         since: row.level_since || today,
@@ -163,12 +189,13 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
 
 /**
  * One participant's full record: the summary plus every session attended,
- * the sessions missed so far this phase, and every level change.
+ * the sessions missed so far this phase, every level change, and each item
+ * on the screening checklist with who verified it.
  */
 export async function loadParticipantRecord(db = pool, participantId, user = null) {
   const [summary] = await loadParticipantSummaries(db, { participantId, user });
   if (!summary) return null;
-  const [levels, attendance, phaseSessions] = await Promise.all([
+  const [levels, attendance, phaseSessions, screening] = await Promise.all([
     db.query(
       // Calendar days in Nauru: the UTC date of a morning change is the day before.
       `SELECT l.id, l.level, l.reason, l.notes, r.display_name AS changed_by,
@@ -192,6 +219,16 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
       [participantId]
     ),
     heldSessions(db, summary.phase.start),
+    db.query(
+      `SELECT i.id AS item_id, i.name, COALESCE(c.status, 'pending') AS status, c.completed_on,
+              r.display_name AS verified_by, c.verified_at
+         FROM public_health_screening_items i
+         LEFT JOIN public_health_screening_checks c ON c.item_id = i.id AND c.participant_id = $1
+         LEFT JOIN reviewers r ON r.id = c.verified_by
+        WHERE i.retired_at IS NULL
+        ORDER BY i.created_at, i.name`,
+      [participantId]
+    ),
   ]);
   const came = new Set(attendance.rows.map((row) => row.session_id));
   return {
@@ -199,6 +236,7 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
     level_history: levels.rows,
     attendance: attendance.rows,
     phase_missed: phaseSessions.filter((s) => !came.has(s.id)).map(({ id, held_on, programme }) => ({ session_id: id, held_on, programme })),
+    screening_checks: screening.rows,
   };
 }
 

@@ -93,6 +93,8 @@ export interface PublicHealthParticipant {
   bank_ready: boolean;
   /** What the registration is missing, from the server's one rule; empty when complete. */
   registration_missing: string[];
+  /** Against the current screening checklist; never complete without one. */
+  screening: PublicHealthScreening;
   village?: string | null;
   status: 'active' | 'inactive';
   inactive_reason?: 'deactivated' | 'older_excel_import' | 'not_recorded' | null;
@@ -161,6 +163,51 @@ export interface PublicHealthParticipantRecord extends PublicHealthParticipant {
   attendance: PublicHealthAttendanceMark[];
   /** Sessions held so far this phase that they did not come to. */
   phase_missed: { session_id: string; held_on: string; programme: string }[];
+  /** Every item on the current screening checklist, in order. */
+  screening_checks: PublicHealthScreeningCheck[];
+}
+
+/** A participant listed as a possible duplicate. */
+export interface PublicHealthDuplicateMember {
+  id: string;
+  participant_code: string;
+  full_name: string;
+  status: 'active' | 'inactive';
+}
+
+/** Someone a registration being typed may duplicate, and what they share. */
+export interface PublicHealthDuplicateMatch extends PublicHealthDuplicateMember {
+  reason: string;
+}
+
+/** Participants sharing a name and date of birth, a phone or a bank account. */
+export interface PublicHealthDuplicateGroup {
+  key: string;
+  reason: string;
+  participants: PublicHealthDuplicateMember[];
+}
+
+export interface PublicHealthScreening {
+  total: number;
+  pending: number;
+  complete: boolean;
+}
+
+export type PublicHealthScreeningStatus = 'completed' | 'not_applicable' | 'pending';
+
+/** One checklist item for one participant: its status, the day it was done and who verified it. No results. */
+export interface PublicHealthScreeningCheck {
+  item_id: string;
+  name: string;
+  status: PublicHealthScreeningStatus;
+  completed_on: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+}
+
+export interface PublicHealthScreeningItem {
+  id: string;
+  name: string;
 }
 
 /** What the door sees after a scan. */
@@ -216,6 +263,8 @@ export interface PublicHealthSettings {
   phase_weeks: number;
   attendance_percent: number;
   funding_account_reference: string | null;
+  /** How many people the programme expects; the dashboard counts registrations against it. */
+  participant_target: number;
   updated_at?: string | null;
 }
 

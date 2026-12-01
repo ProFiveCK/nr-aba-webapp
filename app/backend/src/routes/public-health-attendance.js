@@ -21,6 +21,8 @@ import { loadParticipantRecord, loadParticipantSummaries } from '../services/pub
 const router = express.Router();
 const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
 const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
+// Screening verifiers read the participant record, and nothing else here.
+const READ = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_VERIFY);
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
 
 const cleanText = (value) => {
@@ -343,7 +345,7 @@ router.delete(
 
 // ===== Participant record and card =====
 
-router.get('/participants/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+router.get('/participants/:id', READ, [param('id').isUUID()], async (req, res) => {
   if (!handleValidation(req, res)) return;
   const record = await loadParticipantRecord(pool, req.params.id, req.user);
   if (!record) throw notFound('Participant not found.');

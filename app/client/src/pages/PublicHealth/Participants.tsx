@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, ChevronRight, ClipboardList, CreditCard, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, ClipboardList, CreditCard, Stethoscope, TrendingUp, Users } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
+import { useConfirm } from '../../contexts/useConfirm';
 import { EmptyState, LoadingState, Pager } from '../../components/Ui';
 import { SortHeader } from '../../components/SortHeader';
 import { usePagination } from '../../lib/usePagination';
@@ -11,7 +12,7 @@ import { formatDate, todayIsoDate } from '../../lib/date';
 import { parseCsvRows } from '../../lib/utils';
 import { printReport, escapeHtml } from '../../lib/print';
 import {
-  LEVELS, attendedText, formatBsbInput, inactiveReason, matchesSearch, money, registrationGap, useFitForDutyAccess,
+  LEVELS, attendedText, formatBsbInput, inactiveReason, matchesSearch, money, registrationGap, screeningText, useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
@@ -20,16 +21,20 @@ import { ParticipantImport } from './ParticipantImport';
 import { ParticipantBulkActivation } from './ParticipantBulkActivation';
 import { LevelForm } from './LevelForm';
 import { printCards } from './printing';
-import type { PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
+import type { PublicHealthDuplicateGroup, PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
 
-type Focus = 'all' | 'ready' | 'away' | 'incomplete' | 'bank';
-type SortKey = 'full_name' | 'village' | 'current_level' | 'last_attended_on' | 'phase' | 'registration' | 'status';
+type Focus = 'all' | 'ready' | 'away' | 'incomplete' | 'screening' | 'bank';
+type SortKey = 'full_name' | 'village' | 'current_level' | 'last_attended_on' | 'phase' | 'registration' | 'screening' | 'status';
+
+// Literal class names, so Tailwind keeps them.
+const TILE_COLUMNS: Record<number, string> = { 4: 'lg:grid-cols-4', 5: 'lg:grid-cols-5', 6: 'lg:grid-cols-6' };
 
 const FOCUS_LABEL: Record<Focus, string> = {
   all: 'Everyone',
   ready: 'Ready to move up',
   away: 'No attendance in 2 weeks',
   incomplete: 'Registration incomplete',
+  screening: 'Screening pending',
   bank: 'Bank details missing',
 };
 
@@ -38,6 +43,7 @@ function matchesFocus(p: PublicHealthParticipant, focus: Focus) {
     case 'ready': return Boolean(p.ready_level);
     case 'away': return p.not_attending;
     case 'incomplete': return p.registration_missing.length > 0;
+    case 'screening': return p.screening.total > 0 && !p.screening.complete;
     case 'bank': return !p.bank_ready;
     default: return true;
   }
@@ -70,23 +76,25 @@ export function Participants() {
   const [importing, setImporting] = useState(false);
   const [activating, setActivating] = useState(false);
   const [levelFor, setLevelFor] = useState<PublicHealthParticipant | null>(null);
+  const [duplicates, setDuplicates] = useState<PublicHealthDuplicateGroup[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       setParticipants(await apiClient.get<PublicHealthParticipant[]>('/public-health/participants') || []);
+      if (isManager) setDuplicates(await apiClient.get<PublicHealthDuplicateGroup[]>('/public-health/participants/duplicates') || []);
     } catch (err) {
       setError((err as Error)?.message || 'Failed to load participants.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [isManager]);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
   const inactive = participants.filter((p) => p.status === 'inactive');
@@ -94,6 +102,7 @@ export function Participants() {
     ready: active.filter((p) => matchesFocus(p, 'ready')).length,
     away: active.filter((p) => matchesFocus(p, 'away')).length,
     incomplete: active.filter((p) => matchesFocus(p, 'incomplete')).length,
+    screening: active.filter((p) => matchesFocus(p, 'screening')).length,
     bank: active.filter((p) => matchesFocus(p, 'bank')).length,
     byLevel: Object.fromEntries(LEVELS.map((l) => [l, active.filter((p) => p.current_level === l).length])) as Record<PublicHealthTierCode, number>,
   }), [active]);
@@ -109,12 +118,17 @@ export function Participants() {
       if (sort.key === 'phase') return p.ready_level ? 2 : p.phase.held ? p.phase.attended / p.phase.held : null;
       if (sort.key === 'current_level') return LEVELS.indexOf(p.current_level);
       if (sort.key === 'registration') return p.registration_missing.length;
+      if (sort.key === 'screening') return p.screening.pending;
       return p[sort.key];
     };
     return [...list].sort((a, b) => compareCells(value(a), value(b), sort.direction) || a.full_name.localeCompare(b.full_name));
   }, [participants, search, statusFilter, levelFilter, department, focus, sort]);
   const pages = usePagination(filtered, `${search}|${statusFilter}|${levelFilter}|${department}|${focus}`);
   const departments = useMemo(() => [...new Set(participants.map((p) => p.department_label).filter(Boolean) as string[])].sort(), [participants]);
+  // Screening shows once officers have set up a checklist.
+  const hasScreening = participants.some((p) => p.screening.total > 0);
+  const columns = hasScreening ? 8 : 7;
+  const tileColumns = TILE_COLUMNS[4 + (isManager ? 1 : 0) + (hasScreening ? 1 : 0)];
 
   const selectFocus = (next: Focus) => {
     setStatusFilter('active');
@@ -171,10 +185,10 @@ export function Participants() {
       + `<td>${e(p.department_label)}</td><td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
       + `<td>${attendedText(p.phase)}</td><td>${formatDate(p.last_attended_on)}</td>`
       + (isManager ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
-      + `<td>${e(registrationGap(p) ?? 'Complete')}</td><td>${p.status}</td></tr>`).join('');
+      + `<td>${e(registrationGap(p) ?? 'Complete')}</td>${hasScreening ? `<td>${e(screeningText(p.screening))}</td>` : ''}<td>${p.status}</td></tr>`).join('');
     const scope = [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
     const body = `<h1>Fit for Duty participants</h1><div class="meta">${filtered.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
-      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Registration</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Registration</th>${hasScreening ? '<th>Screening</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
     printReport('Fit for Duty participants', body);
   };
 
@@ -203,15 +217,22 @@ export function Participants() {
           </div>
         </div>
 
-        <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${isManager ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+        <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${tileColumns}`}>
           <FocusTile label="Active" value={active.length} detail={LEVELS.map((l) => `${l} ${counts.byLevel[l]}`).join(' · ')} selected={statusFilter === 'active' && focus === 'all'} onClick={() => selectFocus('all')} />
           <FocusTile label="Ready to move up" value={counts.ready} icon={<TrendingUp size={16} aria-hidden="true" />} tone={counts.ready ? 'good' : undefined} selected={focus === 'ready'} onClick={() => selectFocus('ready')} />
           <FocusTile label="No attendance in 2 weeks" value={counts.away} icon={<AlertTriangle size={16} aria-hidden="true" />} tone={counts.away ? 'warn' : undefined} selected={focus === 'away'} onClick={() => selectFocus('away')} />
           <FocusTile label="Registration incomplete" value={counts.incomplete} icon={<ClipboardList size={16} aria-hidden="true" />} tone={counts.incomplete ? 'warn' : undefined} selected={focus === 'incomplete'} onClick={() => selectFocus('incomplete')} />
+          {hasScreening && (
+            <FocusTile label="Screening pending" value={counts.screening} icon={<Stethoscope size={16} aria-hidden="true" />} tone={counts.screening ? 'warn' : undefined} selected={focus === 'screening'} onClick={() => selectFocus('screening')} />
+          )}
           {isManager && (
             <FocusTile label="Bank details missing" value={counts.bank} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => selectFocus('bank')} />
           )}
         </div>
+
+        {isManager && duplicates.length > 0 && (
+          <PossibleDuplicates groups={duplicates} onDismissed={(key) => setDuplicates((prev) => prev.filter((g) => g.key !== key))} />
+        )}
 
         <div className="wellness-filterbar mt-4 border-t border-gray-200">
           <input
@@ -259,15 +280,16 @@ export function Participants() {
                   <SortHeader label="This phase" sortKey="phase" sort={sort} onSort={toggle} className="px-3 py-2" />
                   <SortHeader label="Last attended" sortKey="last_attended_on" sort={sort} onSort={toggle} className="px-3 py-2" />
                   <SortHeader label="Registration" sortKey="registration" sort={sort} onSort={toggle} className="px-3 py-2" />
+                  {hasScreening && <SortHeader label="Screening" sortKey="screening" sort={sort} onSort={toggle} className="px-3 py-2" />}
                   <SortHeader label="Status" sortKey="status" sort={sort} onSort={toggle} defaultDirection="asc" className="px-3 py-2" />
                   <th className="px-3 py-2"><span className="sr-only">Open</span></th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={7}><LoadingState label="Loading participants…" /></td></tr>
+                  <tr><td colSpan={columns}><LoadingState label="Loading participants…" /></td></tr>
                 ) : filtered.length === 0 ? (
-                  <tr><td colSpan={7}><EmptyState title={participants.length ? 'No participants match these filters.' : 'No participants yet.'} /></td></tr>
+                  <tr><td colSpan={columns}><EmptyState title={participants.length ? 'No participants match these filters.' : 'No participants yet.'} /></td></tr>
                 ) : pages.pageRows.map((p) => (
                   <tr key={p.id} className="cursor-pointer hover:bg-[#f5f8fc]" onClick={() => navigate(`/fit-for-duty/participants/${p.id}`)}>
                     <td className="px-3 py-2">
@@ -292,6 +314,7 @@ export function Participants() {
                       {p.status === 'active' && p.not_attending && <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"><AlertTriangle size={13} aria-hidden="true" />Not attending</span>}
                     </td>
                     <td className="w-56 whitespace-normal! px-3 py-2"><Registration participant={p} /></td>
+                    {hasScreening && <td className="px-3 py-2"><Screening participant={p} /></td>}
                     <td className="w-44 px-3 py-2">
                       <ParticipantStatus participant={p} />
                     </td>
@@ -323,6 +346,7 @@ export function Participants() {
               <div className="mt-3 border-t border-gray-100 pt-2.5">
                 <ParticipantStatus participant={p} />
                 {p.registration_missing.length > 0 && <div className="mt-1"><Registration participant={p} /></div>}
+                {p.screening.total > 0 && !p.screening.complete && <p className="mt-1 text-xs font-semibold text-amber-700">Screening {screeningText(p.screening)}</p>}
               </div>
             </Link>
           ))}
@@ -358,6 +382,51 @@ export function Participants() {
   );
 }
 
+/** Groups of participants who may be the same person. An officer opens each, or marks the group as different people. */
+function PossibleDuplicates({ groups, onDismissed }: { groups: PublicHealthDuplicateGroup[]; onDismissed: (key: string) => void }) {
+  const { addToast } = useToast();
+  const { confirm } = useConfirm();
+  const [open, setOpen] = useState(false);
+  const dismiss = async (group: PublicHealthDuplicateGroup) => {
+    const names = group.participants.map((p) => p.full_name).join(', ');
+    if (!(await confirm({ title: 'Not a duplicate?', message: `${names} are different people. They are not listed again unless someone else matches.`, confirmLabel: 'Not a duplicate' }))) return;
+    try {
+      await apiClient.post('/public-health/participants/duplicates/dismiss', { key: group.key });
+      onDismissed(group.key);
+    } catch (err) {
+      addToast((err as Error)?.message || 'That did not work. Try again.', 'error');
+    }
+  };
+  return (
+    <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/60">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+        className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-semibold text-amber-900">
+        <Users size={16} aria-hidden="true" />
+        {groups.length} possible duplicate{groups.length === 1 ? '' : 's'}
+        <ChevronDown size={16} aria-hidden="true" className={`ml-auto transition ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <ul className="divide-y divide-gray-100 rounded-b-xl border-t border-amber-200 bg-white text-sm">
+          {groups.map((group) => (
+            <li key={group.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
+              <span className="w-44 text-xs font-semibold text-gray-500">Same {group.reason}</span>
+              <span className="flex min-w-0 flex-1 flex-wrap gap-x-5 gap-y-1">
+                {group.participants.map((p) => (
+                  <Link key={p.id} to={`/fit-for-duty/participants/${p.id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">
+                    <span className="font-mono text-xs text-gray-500">{p.participant_code}</span> {p.full_name}
+                    {p.status === 'inactive' && <span className="text-xs font-normal text-gray-500"> (inactive)</span>}
+                  </Link>
+                ))}
+              </span>
+              <button type="button" onClick={() => dismiss(group)} className="wellness-row-action">Not a duplicate</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function ParticipantStatus({ participant }: { participant: PublicHealthParticipant }) {
   const reason = inactiveReason(participant);
   return (
@@ -366,6 +435,10 @@ function ParticipantStatus({ participant }: { participant: PublicHealthParticipa
       {reason && <p className="mt-1 text-xs text-gray-600">{reason}</p>}
     </div>
   );
+}
+
+function Screening({ participant: { screening } }: { participant: PublicHealthParticipant }) {
+  return <span className={`text-xs ${screening.complete ? 'text-gray-600' : 'font-semibold text-amber-700'}`}>{screeningText(screening)}</span>;
 }
 
 function Registration({ participant }: { participant: PublicHealthParticipant }) {

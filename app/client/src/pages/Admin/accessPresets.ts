@@ -33,6 +33,8 @@ export const ACCESS_PRESETS: AccessPreset[] = [
         role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] },
     { id: 'fit-for-duty-attendance', label: 'Fit for Duty attendance staff', description: 'Scans cards and keeps session registers. Sees no bank details or pay runs.',
         role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'] },
+    { id: 'fit-for-duty-screening', label: 'Fit for Duty screening verifier', description: 'Records participants’ health screening checklists. Sees no bank details or pay runs.',
+        role: 'public_health', capabilities: ['public_health_access', 'public_health_verify'] },
     { id: 'administrator', label: 'Administrator', description: 'Full administration of the portal, including all apps.',
         role: 'admin', capabilities: [] },
 ];

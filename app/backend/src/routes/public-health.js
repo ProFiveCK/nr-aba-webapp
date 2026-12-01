@@ -11,7 +11,7 @@ import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
 import bcrypt from 'bcryptjs';
 import {
-  attendedNothing, bankDetailsComplete, levelRank, newCardCode, newTemporaryPassword, paidByDefault, participantCode, payWindow, tally,
+  attendedNothing, bankDetailsComplete, clashingPayDates, levelRank, newCardCode, newTemporaryPassword, paidByDefault, participantCode, payWindow, tally,
 } from '../lib/fitForDutyRules.js';
 import {
   attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
@@ -716,33 +716,42 @@ router.get('/pay-periods', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), 
 router.post(
   '/pay-periods',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  [body('paid_date').isISO8601()],
+  [body('paid_date').isString().bail().matches(/^\d{4}-\d{2}-\d{2}$/).bail().isISO8601({ strict: true }).withMessage('Choose a pay date.')],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    try {
-      // A period with no entries is an empty pay run, so both inserts commit together.
-      const period = await withTransaction(pool, async (client) => {
-        const { rows } = await client.query(
-          `INSERT INTO public_health_pay_periods (paid_date, created_by)
-           VALUES ($1, $2)
-           RETURNING *`,
-          [req.body.paid_date, req.user.id]
-        );
-        await writeEntries(client, rows[0]);
-        return rows[0];
-      });
-      await recordAudit({
-        actor: req.user,
-        action: 'public_health.period.created',
-        entityType: 'public_health_pay_period',
-        entityId: period.id,
-        after: period,
-      });
-      res.status(201).json(period);
-    } catch (err) {
-      console.error('Failed to create public health pay period', err);
-      res.status(500).json({ message: 'Failed to create pay period.' });
-    }
+    const paidDate = req.body.paid_date;
+    // A period with no entries is an empty pay run, so both inserts commit together.
+    const period = await withTransaction(pool, async (client) => {
+      // Two pay runs for the same days would pay them twice. The lock makes a
+      // second officer creating one at the same moment wait and then see it.
+      await client.query('LOCK TABLE public_health_pay_periods IN SHARE ROW EXCLUSIVE MODE');
+      const { from, to } = clashingPayDates(paidDate);
+      const { rows: [clash] } = await client.query(
+        'SELECT paid_date FROM public_health_pay_periods WHERE paid_date BETWEEN $1 AND $2 ORDER BY paid_date LIMIT 1',
+        [from, to]
+      );
+      if (clash) {
+        const day = new Date(`${clash.paid_date}T00:00:00Z`)
+          .toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+        throw new ServiceError(409, `The pay run for ${day} already pays for some of these days. Choose a pay date at least 14 days from it.`);
+      }
+      const { rows } = await client.query(
+        `INSERT INTO public_health_pay_periods (paid_date, created_by)
+         VALUES ($1, $2)
+         RETURNING *`,
+        [paidDate, req.user.id]
+      );
+      await writeEntries(client, rows[0]);
+      return rows[0];
+    });
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.period.created',
+      entityType: 'public_health_pay_period',
+      entityId: period.id,
+      after: period,
+    });
+    res.status(201).json(period);
   }
 );
 

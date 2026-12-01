@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, levelProgress, newCardCode, nextLevel, paidByDefault,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, levelProgress, newCardCode, nextLevel, paidByDefault,
   payWindow, phaseMet, readCardCode, tally,
 } from './fitForDutyRules.js';
 
@@ -127,6 +127,12 @@ describe('moving up', () => {
 describe('pay', () => {
   test('the pay window is the 14 days before the pay date', () => {
     assert.deepEqual(payWindow('2026-12-04'), { from: '2026-11-20', to: '2026-12-03' });
+  });
+
+  test('a pay run within 13 days of another would pay some of the same days', () => {
+    assert.deepEqual(clashingPayDates('2026-12-04'), { from: '2026-11-21', to: '2026-12-17' });
+    // The next fortnightly run starts paying the day after this one stops.
+    assert.equal(payWindow('2026-12-18').from, addDays(payWindow('2026-12-04').to, 1));
   });
 
   test('a pay run leaves out LV0 and anyone who came to none of the sessions held', () => {

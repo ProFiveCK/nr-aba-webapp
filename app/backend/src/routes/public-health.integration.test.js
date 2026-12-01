@@ -319,6 +319,22 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     return response.json;
   }
 
+  test('a pay run cannot pay for days another pay run already pays for', async () => {
+    await addParticipant('Fortnight Person');
+    await createPayRun('2026-12-04');
+    for (const paid_date of ['2026-12-04', '2026-11-21', '2026-12-17']) {
+      const clash = await call('POST', '/pay-periods', { paid_date });
+      assert.equal(clash.status, 409, paid_date);
+      assert.match(clash.json.message, /pay run for 4 December 2026 already pays for some of these days/);
+    }
+    await createPayRun('2026-11-20');
+    await createPayRun('2026-12-18');
+    // Two officers at once: one run is created, the other is told about it.
+    const together = await Promise.all(['2027-01-01', '2027-01-02'].map((paid_date) => call('POST', '/pay-periods', { paid_date })));
+    assert.deepEqual(together.map((r) => r.status).sort(), [201, 409]);
+    assert.equal(await count('SELECT count(*)::int AS n FROM public_health_pay_periods'), 4);
+  });
+
   test('participant deletion preserves a pay-run entry even when the run is a draft', async () => {
     const id = await addParticipant('Pay Run Registration');
     const run = await createPayRun('2026-11-20');
@@ -331,8 +347,8 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   test('single and bulk deletion remove draft schedules, preserve participants, and audit each deletion', async () => {
     await addParticipant('Pay Run Participant');
     const single = await createPayRun('2026-11-20');
-    const first = await createPayRun('2026-11-21');
-    const second = await createPayRun('2026-11-22');
+    const first = await createPayRun('2026-12-04');
+    const second = await createPayRun('2026-12-18');
     const dates = [single, first, second];
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_period_entries'), 3);
     assert.ok((await call('GET', '/pay-periods')).json.every((p) => p.can_delete === true));
@@ -350,8 +366,8 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
 
   test('bulk deletion is atomic when a selected run is posted or has archived ABA history', async () => {
     const eligible = await createPayRun('2026-11-20');
-    const posted = await createPayRun('2026-11-21');
-    const reopened = await createPayRun('2026-11-22');
+    const posted = await createPayRun('2026-12-04');
+    const reopened = await createPayRun('2026-12-18');
     assert.equal((await call('PATCH', '/pay-periods/' + posted.id + '/status', { status: 'submitted' })).status, 200);
     await pool.query(`
       INSERT INTO batch_archives_history (batch_id, root_batch_id, file_name, file_path, workflow_type, stage, transactions, deleted_at)

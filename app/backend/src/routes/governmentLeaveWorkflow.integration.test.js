@@ -564,10 +564,10 @@ describe('government common leave workflow and reviewed jobs',{skip:skipWithoutD
   assert.equal((await l.loadContext(pool,employee.id)).entitlements.find(e=>e.code==='medical').balance,'0.000000');
   const saved=(await w.getRequest(pool,r.id)).grant_snapshot;assert.equal(saved.medical_mode,'certificate');assert.equal(saved.medical_uncertified.committed_including_this_request,0);assert.equal(saved.medical_tracking.certified.approved_days,'10.000000');assert.equal(saved.medical_tracking.certified.pending_days,'0.000000');assert.equal(saved.medical_tracking.shared.balance,'0.000000');
  });
- test('pending uncertified occasions reserve the counter, cancellation frees it, and roster adjacency rejects split absences',async()=>{
+ test('pending uncertified occasions reserve the counter, cancellation frees it, and sick days in a row are noted, not refused',async()=>{
   const a=await submit(application('medical','2026-11-02')),b=await submit(application('medical','2026-11-04')),c=await submit(application('medical','2026-11-06'));
   await assert.rejects(submit(application('medical','2026-11-10')),/sick days without an MC for this service year are used/);
-  await assert.rejects(submit({...application('medical','2026-11-09'),medical_mode:'certificate'},[{file_name:'synthetic.pdf',content_type:'application/pdf',byte_size:5,sha256:'example',file_data:Buffer.from('%PDF-')}]),/next to sick leave without an MC \(06\/11\/2026\)/);
+  const next_to=await w.previewRequest(pool,user(owner),employee.id,{...application('medical','2026-11-09'),medical_mode:'certificate'});assert.deepEqual(next_to.issues,[]);assert.deepEqual(next_to.warnings,['Next to sick leave without an MC (06/11/2026).']);
   await w.cancelRequest(pool,{user:user(owner),actor:owner,id:b.id,reason});const next=await submit(application('medical','2026-11-12'));assert.ok(next.id);await grant(a.id);await grant(c.id);
   const saved=(await w.getRequest(pool,a.id)).grant_snapshot;assert.equal(saved.medical_mode,'exemption');assert.equal(saved.medical_uncertified.committed_including_this_request,3);assert.equal(saved.medical_tracking.uncertified.approved_occasions,1);assert.equal(saved.medical_tracking.uncertified.pending_occasions,2);assert.equal(saved.medical_tracking.uncertified.remaining_occasions,0);
  });

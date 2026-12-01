@@ -125,15 +125,14 @@ describe('government event cases, financial commitments and amendments',{skip:sk
    assert.equal((await w.getRequest(pool,r.id)).grant_snapshot.evidence_review.assigned_approval,true);
   }
  });
- test('Central HR can allow sick leave without an MC next to other sick leave; the employee cannot',async()=>{
+ test('sick leave without an MC next to other sick leave goes through with a note for the approver',async()=>{
   await simpleRoute();
   await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:{...application('medical','2026-11-04'),medical_mode:'certificate'},documents:[doc],simpleApproval:true});
-  const next={...application('medical','2026-11-05'),medical_override:true};
-  const own=await call('/requests',next,owner);assert.equal(own.status,409);assert.match(JSON.stringify(own.body),/next to other sick leave \(04\/11\/2026\)/);
-  assert.equal((await call('/employees/'+employee.id+'/assisted-requests',{...next,medical_override:undefined},hr)).status,409);
-  const allowed=await call('/employees/'+employee.id+'/assisted-requests',next,hr);assert.equal(allowed.status,201,JSON.stringify(allowed.body));
-  const view=await w.requestView(pool,user(hr),allowed.body.id);assert.equal(view.medical_override,true);assert.equal(view.applied_by,hr.display_name);
-  assert.equal((await decide(allowed.body.id,{certification_confirmed:true})).status,'approved');
+  const own=await call('/requests',application('medical','2026-11-05'),owner);assert.equal(own.status,201,JSON.stringify(own.body));
+  const view=await w.requestView(pool,user(officers.division.account),own.body.id);assert.deepEqual(view.review_summary.issues,['Without an MC and next to other sick leave (04/11/2026).']);assert.equal(view.applied_by,null);
+  assert.equal((await decide(own.body.id,{certification_confirmed:true})).status,'approved');
+  const assisted=await call('/employees/'+employee.id+'/assisted-requests',application('special','2026-11-06'),hr);assert.equal(assisted.status,201,JSON.stringify(assisted.body));
+  assert.equal((await w.requestView(pool,user(hr),assisted.body.id)).applied_by,hr.display_name);
  });
  test('simple default is Supervisor and explicitly configured stages are retained for every type',async()=>{
   for(const code of ['medical','official','lwop','paternity']){

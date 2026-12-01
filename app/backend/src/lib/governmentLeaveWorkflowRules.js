@@ -37,10 +37,10 @@ export function singleMedicalShiftCharge(context,date,charge){
 const day=date=>date.split('-').reverse().join('/');
 const dates=r=>r.start_date===r.end_date?day(r.start_date):`${day(r.start_date)} to ${day(r.end_date)}`;
 
-// input.medical_override: Central HR allowed sick leave next to other sick leave.
+// Sick leave next to other sick leave is a note for the approver, not a blocker.
 export function medicalAssessment(context,config,input,result,history=[]) {
-  if(input.code!=='medical')return {issues:[],exemptions_used:0};
-  const issues=[];
+  if(input.code!=='medical')return {issues:[],notes:[],exemptions_used:0};
+  const issues=[],notes=[];
   if(!['certificate','exemption'].includes(input.medical_mode))issues.push('Choose with MC or without MC.');
   const account=context.entitlements.find(e=>e.id===result.allocations[0]?.entitlement_id);
   if(account?.opening_id&&config.medical_period_start!==account.period_start)issues.push('HR must enter this service year\'s earlier sick leave before sick leave can be applied.');
@@ -58,14 +58,13 @@ export function medicalAssessment(context,config,input,result,history=[]) {
   for(const record of records) {
     if(!(exemption||record.uncertified))continue;
     if(input.start_date<=record.end_date&&input.end_date>=record.start_date) {issues.push(`These dates overlap sick leave already recorded (${dates(record)}).`);continue;}
-    if(input.medical_override===true)continue;
     const left=input.end_date<record.start_date?input.end_date:record.end_date;
     const right=input.end_date<record.start_date?record.start_date:input.start_date;
     const separated=separatedMedicalDates(context,left,right);
-    if(separated===null)issues.push(`The work days between these dates and sick leave on ${dates(record)} are not set up. Ask HR to allow it.`);
-    else if(!separated)issues.push(exemption?`Sick leave without an MC can't be next to other sick leave (${dates(record)}). Choose with MC or annual leave, or ask HR to allow it.`:`This is next to sick leave without an MC (${dates(record)}). Sick days in a row all need an MC, or ask HR to allow it.`);
+    if(separated===null)notes.push(`Work days next to sick leave on ${dates(record)} are not set up, so this was not checked.`);
+    else if(!separated)notes.push(exemption?`Without an MC and next to other sick leave (${dates(record)}).`:`Next to sick leave without an MC (${dates(record)}).`);
   }
-  return {issues:[...new Set(issues)],exemptions_used:used};
+  return {issues:[...new Set(issues)],notes:[...new Set(notes)],exemptions_used:used};
 }
 
 export function fortnightAmount(annualQuantum,index,creditedDays) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
   addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, levelProgress, newCardCode, nextLevel, paidByDefault,
-  payWindow, phaseMet, readCardCode, tally,
+  payWindow, phaseMet, readCardCode, registrationMissing, tally,
 } from './fitForDutyRules.js';
 
 // Two programmes a week, each session worth a point, from Monday 2 November 2026.
@@ -121,6 +121,28 @@ describe('moving up', () => {
     assert.equal(progress(all(4), '2026-12-01', { level: 'LV3' }).ready_level, null);
     assert.equal(progress(all(4), '2026-12-01', { level: 'LV0' }).ready_level, 'LV1');
     assert.equal(nextLevel('LV2'), 'LV3');
+  });
+});
+
+describe('registration', () => {
+  const complete = {
+    date_of_birth: '1990-05-06', phone: '557 1234', department_profile_id: 'dept',
+    emergency_contact_name: 'Kin', emergency_contact_phone: '557 9876', bank_bsb: '064-000', bank_account: '12345678',
+  };
+
+  test('a registration with every needed detail is complete, with no consent date asked for', () => {
+    assert.deepEqual(registrationMissing({ ...complete, consent_on: null }), []);
+  });
+
+  test('what is missing is listed in a fixed order', () => {
+    assert.deepEqual(registrationMissing({ full_name: 'Only A Name' }),
+      ['date of birth', 'phone', 'department', 'emergency contact', 'bank details']);
+    assert.deepEqual(registrationMissing({ ...complete, phone: '  ', bank_account: '1234' }), ['phone', 'bank details']);
+  });
+
+  test('an emergency contact needs a name and a phone, or the entry made before they were separate', () => {
+    assert.deepEqual(registrationMissing({ ...complete, emergency_contact_phone: null }), ['emergency contact']);
+    assert.deepEqual(registrationMissing({ ...complete, emergency_contact_name: null, emergency_contact_phone: null, emergency_contact: 'Kin 557 9876' }), []);
   });
 });
 

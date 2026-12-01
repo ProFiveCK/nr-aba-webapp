@@ -114,6 +114,29 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.deepEqual([imported.status, imported.inactive_reason], ['active', null]);
   });
 
+  test('a registration is complete once its needed details are in, without a consent date', async () => {
+    const id = await addParticipant('Checklist Participant');
+    const staff = await createAccount(pool, 'ph-checklist-staff@test', {
+      role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
+    });
+    const missing = async (token = manager.token) =>
+      (await app.call('GET', `/api/public-health/participants/${id}`, { token })).json.registration_missing;
+    assert.deepEqual(await missing(), ['date of birth', 'phone', 'department', 'emergency contact', 'bank details']);
+
+    const edited = await call('PATCH', `/participants/${id}`, {
+      date_of_birth: '1990-05-06', phone: '557 1234', department_profile_id: departmentId,
+      emergency_contact_name: 'Kin Name', bank_bsb: '064-000', bank_account: '12345678',
+    });
+    assert.equal(edited.status, 200);
+    assert.deepEqual(edited.json.registration_missing, ['emergency contact'], 'a contact needs a phone as well as a name');
+    assert.deepEqual(await missing(staff.token), ['emergency contact'], 'attendance staff see the same list without bank details');
+
+    assert.equal((await call('PATCH', `/participants/${id}`, { emergency_contact_phone: '557 9876' })).status, 200);
+    assert.deepEqual(await missing(), []);
+    const listed = (await call('GET', '/participants')).json.find((row) => row.id === id);
+    assert.deepEqual([listed.registration_missing, listed.consent_on], [[], null]);
+  });
+
   test('the list and profile distinguish manual deactivation from a missing reason', async () => {
     const viaDeactivate = await addParticipant('Deactivated Participant');
     const viaEdit = await addParticipant('Manually Edited Status');

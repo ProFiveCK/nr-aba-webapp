@@ -1,8 +1,8 @@
 /**
  * Fit for Duty rules, in one place: which sessions count, when a participant
  * has done enough at their level to move up, who a pay run leaves out by
- * default, what a card code looks like, and when bank details are good enough
- * to pay.
+ * default, what a card code looks like, when bank details are good enough
+ * to pay, and what a complete registration needs.
  *
  * The server applies these and sends the answers; the screens and printouts
  * show what they are given and never work any of it out again.
@@ -208,4 +208,25 @@ export function bankDetailsComplete(bsb, account) {
     && !/[^\d\s-]/.test(accountText)
     && accountDigits.length >= 5
     && accountDigits.length <= 9;
+}
+
+const filledIn = (value) => String(value ?? '').trim() !== '';
+
+/**
+ * What a complete registration needs, in the order officers are told what is
+ * missing. Registering is the participant's consent, so no separate consent
+ * is asked for. An emergency contact entered before it had its own name and
+ * phone fields still counts.
+ */
+const REGISTRATION_NEEDS = [
+  ['date of birth', (p) => filledIn(p.date_of_birth)],
+  ['phone', (p) => filledIn(p.phone)],
+  ['department', (p) => filledIn(p.department_profile_id)],
+  ['emergency contact', (p) => (filledIn(p.emergency_contact_name) && filledIn(p.emergency_contact_phone)) || filledIn(p.emergency_contact)],
+  ['bank details', (p) => bankDetailsComplete(p.bank_bsb, p.bank_account)],
+];
+
+/** What a participant's registration is missing, with `bank_account` decrypted. Nothing missing: complete. */
+export function registrationMissing(participant) {
+  return REGISTRATION_NEEDS.filter(([, met]) => !met(participant)).map(([item]) => item);
 }

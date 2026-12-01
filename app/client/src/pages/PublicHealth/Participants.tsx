@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, ChevronRight, CreditCard, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ChevronRight, ClipboardList, CreditCard, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { EmptyState, LoadingState, Pager } from '../../components/Ui';
@@ -10,7 +10,9 @@ import { compareCells, useTableSort } from '../../lib/tableSort';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import { parseCsvRows } from '../../lib/utils';
 import { printReport, escapeHtml } from '../../lib/print';
-import { LEVELS, attendedText, formatBsbInput, inactiveParticipantDetails, matchesSearch, money, useFitForDutyAccess } from '../../features/public-health/format';
+import {
+  LEVELS, attendedText, formatBsbInput, inactiveReason, matchesSearch, money, registrationGap, useFitForDutyAccess,
+} from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
@@ -20,13 +22,14 @@ import { LevelForm } from './LevelForm';
 import { printCards } from './printing';
 import type { PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
 
-type Focus = 'all' | 'ready' | 'away' | 'bank';
-type SortKey = 'full_name' | 'village' | 'current_level' | 'last_attended_on' | 'phase' | 'status';
+type Focus = 'all' | 'ready' | 'away' | 'incomplete' | 'bank';
+type SortKey = 'full_name' | 'village' | 'current_level' | 'last_attended_on' | 'phase' | 'registration' | 'status';
 
 const FOCUS_LABEL: Record<Focus, string> = {
   all: 'Everyone',
   ready: 'Ready to move up',
   away: 'No attendance in 2 weeks',
+  incomplete: 'Registration incomplete',
   bank: 'Bank details missing',
 };
 
@@ -34,6 +37,7 @@ function matchesFocus(p: PublicHealthParticipant, focus: Focus) {
   switch (focus) {
     case 'ready': return Boolean(p.ready_level);
     case 'away': return p.not_attending;
+    case 'incomplete': return p.registration_missing.length > 0;
     case 'bank': return !p.bank_ready;
     default: return true;
   }
@@ -89,6 +93,7 @@ export function Participants() {
   const counts = useMemo(() => ({
     ready: active.filter((p) => matchesFocus(p, 'ready')).length,
     away: active.filter((p) => matchesFocus(p, 'away')).length,
+    incomplete: active.filter((p) => matchesFocus(p, 'incomplete')).length,
     bank: active.filter((p) => matchesFocus(p, 'bank')).length,
     byLevel: Object.fromEntries(LEVELS.map((l) => [l, active.filter((p) => p.current_level === l).length])) as Record<PublicHealthTierCode, number>,
   }), [active]);
@@ -103,6 +108,7 @@ export function Participants() {
     const value = (p: PublicHealthParticipant) => {
       if (sort.key === 'phase') return p.ready_level ? 2 : p.phase.held ? p.phase.attended / p.phase.held : null;
       if (sort.key === 'current_level') return LEVELS.indexOf(p.current_level);
+      if (sort.key === 'registration') return p.registration_missing.length;
       return p[sort.key];
     };
     return [...list].sort((a, b) => compareCells(value(a), value(b), sort.direction) || a.full_name.localeCompare(b.full_name));
@@ -165,10 +171,10 @@ export function Participants() {
       + `<td>${e(p.department_label)}</td><td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
       + `<td>${attendedText(p.phase)}</td><td>${formatDate(p.last_attended_on)}</td>`
       + (isManager ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
-      + `<td>${p.status}</td></tr>`).join('');
+      + `<td>${e(registrationGap(p) ?? 'Complete')}</td><td>${p.status}</td></tr>`).join('');
     const scope = [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
     const body = `<h1>Fit for Duty participants</h1><div class="meta">${filtered.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
-      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Registration</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
     printReport('Fit for Duty participants', body);
   };
 
@@ -197,10 +203,11 @@ export function Participants() {
           </div>
         </div>
 
-        <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${isManager ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+        <div className={`mt-5 grid grid-cols-2 gap-2 sm:gap-3 ${isManager ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
           <FocusTile label="Active" value={active.length} detail={LEVELS.map((l) => `${l} ${counts.byLevel[l]}`).join(' · ')} selected={statusFilter === 'active' && focus === 'all'} onClick={() => selectFocus('all')} />
           <FocusTile label="Ready to move up" value={counts.ready} icon={<TrendingUp size={16} aria-hidden="true" />} tone={counts.ready ? 'good' : undefined} selected={focus === 'ready'} onClick={() => selectFocus('ready')} />
           <FocusTile label="No attendance in 2 weeks" value={counts.away} icon={<AlertTriangle size={16} aria-hidden="true" />} tone={counts.away ? 'warn' : undefined} selected={focus === 'away'} onClick={() => selectFocus('away')} />
+          <FocusTile label="Registration incomplete" value={counts.incomplete} icon={<ClipboardList size={16} aria-hidden="true" />} tone={counts.incomplete ? 'warn' : undefined} selected={focus === 'incomplete'} onClick={() => selectFocus('incomplete')} />
           {isManager && (
             <FocusTile label="Bank details missing" value={counts.bank} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => selectFocus('bank')} />
           )}
@@ -251,7 +258,7 @@ export function Participants() {
                   <SortHeader label="Level" sortKey="current_level" sort={sort} onSort={toggle} className="px-3 py-2" />
                   <SortHeader label="This phase" sortKey="phase" sort={sort} onSort={toggle} className="px-3 py-2" />
                   <SortHeader label="Last attended" sortKey="last_attended_on" sort={sort} onSort={toggle} className="px-3 py-2" />
-                  {isManager && <th className="px-3 py-2">Bank</th>}
+                  <SortHeader label="Registration" sortKey="registration" sort={sort} onSort={toggle} className="px-3 py-2" />
                   <SortHeader label="Status" sortKey="status" sort={sort} onSort={toggle} defaultDirection="asc" className="px-3 py-2" />
                   <th className="px-3 py-2"><span className="sr-only">Open</span></th>
                 </tr>
@@ -284,15 +291,9 @@ export function Participants() {
                       <div className="tabular-nums text-gray-800">{formatDate(p.last_attended_on)}</div>
                       {p.status === 'active' && p.not_attending && <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"><AlertTriangle size={13} aria-hidden="true" />Not attending</span>}
                     </td>
-                    {isManager && (
-                      <td className="px-3 py-2">
-                        {p.bank_ready
-                          ? <span className="text-xs text-gray-600">On file</span>
-                          : <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Missing</span>}
-                      </td>
-                    )}
-                    <td className="w-56 px-3 py-2">
-                      <ParticipantStatus participant={p} showBank={isManager} />
+                    <td className="w-56 whitespace-normal! px-3 py-2"><Registration participant={p} /></td>
+                    <td className="w-44 px-3 py-2">
+                      <ParticipantStatus participant={p} />
                     </td>
                     <td className="px-3 py-2 text-right text-gray-400"><ChevronRight size={18} aria-hidden="true" /></td>
                   </tr>
@@ -320,8 +321,8 @@ export function Participants() {
                   {p.status === 'active' && p.not_attending && <span className="text-xs font-semibold text-amber-700">Not attending</span>}</div>
               </div>
               <div className="mt-3 border-t border-gray-100 pt-2.5">
-                <ParticipantStatus participant={p} showBank={isManager} />
-                {isManager && p.status === 'active' && !p.bank_ready && <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-rose-700"><AlertTriangle size={13} aria-hidden="true" />Bank details missing</p>}
+                <ParticipantStatus participant={p} />
+                {p.registration_missing.length > 0 && <div className="mt-1"><Registration participant={p} /></div>}
               </div>
             </Link>
           ))}
@@ -357,19 +358,21 @@ export function Participants() {
   );
 }
 
-function ParticipantStatus({ participant, showBank }: { participant: PublicHealthParticipant; showBank: boolean }) {
-  const inactive = inactiveParticipantDetails(participant, showBank);
+function ParticipantStatus({ participant }: { participant: PublicHealthParticipant }) {
+  const reason = inactiveReason(participant);
   return (
     <div>
-      <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${inactive ? 'bg-gray-100 text-gray-700' : 'bg-emerald-50 text-emerald-700'}`}>{inactive ? 'Inactive' : 'Active'}</span>
-      {inactive && (
-        <div className="mt-1 space-y-0.5 text-xs text-gray-600">
-          <p>{inactive.reason}</p>
-          {inactive.missing && <p>Missing {inactive.missing}</p>}
-        </div>
-      )}
+      <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${reason ? 'bg-gray-100 text-gray-700' : 'bg-emerald-50 text-emerald-700'}`}>{reason ? 'Inactive' : 'Active'}</span>
+      {reason && <p className="mt-1 text-xs text-gray-600">{reason}</p>}
     </div>
   );
+}
+
+function Registration({ participant }: { participant: PublicHealthParticipant }) {
+  const gap = registrationGap(participant);
+  return gap
+    ? <span className="inline-flex items-start gap-1 text-xs font-semibold text-amber-700"><AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />{gap}</span>
+    : <span className="text-xs text-gray-600">Complete</span>;
 }
 
 function FocusTile({ label, value, detail, icon, tone, selected, onClick }: {

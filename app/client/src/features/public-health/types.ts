@@ -95,6 +95,8 @@ export interface PublicHealthParticipant {
   registration_missing: string[];
   /** Against the current screening checklist; never complete without one. */
   screening: PublicHealthScreening;
+  /** What stops a move up from LV0: registration details, then 'screening'. Empty when verified. */
+  verification_missing: string[];
   village?: string | null;
   status: 'active' | 'inactive';
   inactive_reason?: 'deactivated' | 'older_excel_import' | 'not_recorded' | null;

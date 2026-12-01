@@ -32,7 +32,7 @@ describe('Fit for Duty workbook mapping', () => {
     expect(alex).toMatchObject({
       row: 3, full_name: 'Alex Example', date_of_birth: '1985-10-16', enrolled_on: '2026-11-27',
       sex: 'female', phone: '5550123', department: 'Wellness', village: 'District A', email: 'alex@example.test',
-      job_title: 'Programme Officer', level: 'LV2', source_status: 'Registered',
+      job_title: 'Programme Officer', source_status: 'Registered',
       bank_bsb: '062-000', bank_account: '00012345', bank_account_name: '',
       emergency_contact: 'Sam Example 5550124', emergency_contact_name: 'Sam Example', emergency_contact_phone: '5550124',
       errors: [],

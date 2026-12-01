@@ -19,6 +19,8 @@ import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
 import { ParticipantImport } from './ParticipantImport';
 import { ParticipantBulkActivation } from './ParticipantBulkActivation';
+import { ParticipantSelectionDialog } from './ParticipantSelectionDialog';
+import { ParticipantUpdateSheet } from './ParticipantUpdateSheet';
 import { LevelForm } from './LevelForm';
 import { printCards } from './printing';
 import type { PublicHealthDuplicateGroup, PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
@@ -75,6 +77,8 @@ export function Participants() {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [activating, setActivating] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [movingUp, setMovingUp] = useState(false);
   const [levelFor, setLevelFor] = useState<PublicHealthParticipant | null>(null);
   const [duplicates, setDuplicates] = useState<PublicHealthDuplicateGroup[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -98,6 +102,7 @@ export function Participants() {
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
   const inactive = participants.filter((p) => p.status === 'inactive');
+  const readyForLevel1 = active.filter((p) => p.current_level === 'LV0' && p.ready_level === 'LV1');
   const counts = useMemo(() => ({
     ready: active.filter((p) => matchesFocus(p, 'ready')).length,
     away: active.filter((p) => matchesFocus(p, 'away')).length,
@@ -208,9 +213,13 @@ export function Participants() {
             <button onClick={() => printCards(filtered.filter((p) => p.status === 'active'))} className="toolbar-button" disabled={!filtered.some((p) => p.status === 'active')}>Print cards</button>
             {isManager && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
             {isManager && <button onClick={() => setImporting(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Import Excel</button>}
+            {isManager && <button onClick={() => setUpdating(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Bulk update</button>}
             {isManager && (
               <button onClick={() => setActivating(true)} className="toolbar-button"
                 disabled={loading || !inactive.length} title={!inactive.length ? 'No inactive participants' : undefined}>Bulk activate</button>
+            )}
+            {isManager && readyForLevel1.length > 0 && (
+              <button onClick={() => setMovingUp(true)} className="toolbar-button">Move to LV1 ({readyForLevel1.length})</button>
             )}
             {isManager && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Register participant</button>}
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
@@ -369,6 +378,25 @@ export function Participants() {
           addToast(`Activated ${result.activated} participant(s).${skipped}`, 'success');
           void load();
         }} />
+      )}
+      {updating && isManager && (
+        <ParticipantUpdateSheet participants={participants} shown={filtered} onClose={() => setUpdating(false)} onUpdated={(result) => {
+          setUpdating(false);
+          addToast(`Updated ${result.updated} participant(s).`, 'success');
+          void load();
+        }} />
+      )}
+      {movingUp && isManager && (
+        <ParticipantSelectionDialog title="Move to LV1" description="Verified participants at LV0."
+          searchLabel="Search participants" actionLabel="Move to LV1" allowSelectAll participants={readyForLevel1}
+          onClose={() => setMovingUp(false)}
+          onSubmit={async (ids) => {
+            const result = await apiClient.post<{ moved: number; skipped: number }>('/public-health/participants/move-to-level-1', { participant_ids: ids });
+            setMovingUp(false);
+            const skipped = result.skipped ? ` ${result.skipped} no longer ready.` : '';
+            addToast(`Moved ${result.moved} participant(s) to LV1.${skipped}`, 'success');
+            void load();
+          }} />
       )}
       {adding && (
         <ParticipantForm

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Button, Modal, ModalActions } from '../../components/Ui';
 import { apiClient } from '../../lib/api';
 import { formatDate, todayIsoDate } from '../../lib/date';
-import { departmentText, LEVELS } from '../../features/public-health/format';
+import { departmentText } from '../../features/public-health/format';
 import {
   existingRegistrationMatch, mapRegistrationWorkbook, registrationDepartment, registrationNameKey,
 } from '../../features/public-health/registrationWorkbook';
@@ -97,7 +97,6 @@ export function ParticipantImport({ participants, onImported, onClose }: {
           emergency_contact_name: item.emergency_contact_name,
           emergency_contact_phone: item.emergency_contact_phone,
           department_profile_id: departmentIds[item.department],
-          level: item.level || null,
           bank_bsb: includeBank ? item.bank_bsb || null : null,
           bank_account: includeBank ? item.bank_account || null : null,
           bank_account_name: includeBank && item.bank_account ? item.bank_account_name || null : null,
@@ -153,7 +152,7 @@ export function ParticipantImport({ participants, onImported, onClose }: {
               </div>
             )}
             <p className="text-sm text-gray-600">
-              Selected participants become active, with consent dated on the day of import. A blank starting level uses LV0.
+              Selected participants become active at LV0, with consent dated on the day of import.
             </p>
             {rows.some((item) => item.bank_account) && (
               <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
@@ -182,23 +181,12 @@ export function ParticipantImport({ participants, onImported, onClose }: {
                         <div key={label} className="break-words"><dt className="font-semibold">{label}</dt><dd>{value || '—'}</dd></div>
                       ))}
                     </dl>
-                    {item.include && (
+                    {item.include && includeBank && item.bank_account && (
                       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <Field label="Starting level">
-                          <select className={INPUT} value={item.level} onChange={(e) => {
-                            const level = e.target.value as PreviewRow['level'];
-                            update(item.row, { level });
-                          }}>
-                            <option value="">Unassigned (imports at LV0)</option>
-                            {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
-                          </select>
+                        <Field label="Verified account holder name">
+                          <input className={INPUT} maxLength={120} value={item.bank_account_name}
+                            onChange={(e) => update(item.row, { bank_account_name: e.target.value })} />
                         </Field>
-                        {includeBank && item.bank_account && (
-                          <Field label="Verified account holder name">
-                            <input className={INPUT} maxLength={120} value={item.bank_account_name}
-                              onChange={(e) => update(item.row, { bank_account_name: e.target.value })} />
-                          </Field>
-                        )}
                       </div>
                     )}
                   </details>

@@ -35,12 +35,14 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     await pool.query("DELETE FROM batch_archives WHERE workflow_type = 'public_health'");
   }
 
-  async function addParticipant(fields = {}) {
+  /** Registers a participant and puts them straight at `level`, as someone registered before Level 0 began. */
+  async function addParticipant({ level = 'LV1', ...fields } = {}) {
     const res = await officerCall('POST', '/participants', {
       full_name: 'Test Participant', bank_bsb: '064-000', bank_account: '12345678', ...fields,
     });
     assert.equal(res.status, 201, JSON.stringify(res.json));
-    return res.json;
+    await pool.query('UPDATE public_health_participant_levels SET level = $2 WHERE participant_id = $1 AND effective_to IS NULL', [res.json.id, level]);
+    return { ...res.json, current_level: level };
   }
 
   async function addProgramme(name = 'Walking group', fields = {}) {
@@ -440,15 +442,14 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal((await staffCall('PUT', '/tiers/LV1', { monthly_amount: 1 })).status, 403);
   });
 
-  test('registration sets the details, the starting level and a card; health notes are not kept', async () => {
-    const p = await addParticipant({
-      date_of_birth: '1985-03-04', sex: 'female', phone: '555 1234', consent_on: today, bank_bsb: '064000',
-      level: 'LV2', health_notes: 'should not be stored',
-    });
+  test('registration sets the details, LV0 and a card; health notes are not kept', async () => {
+    const p = (await officerCall('POST', '/participants', {
+      full_name: 'Test Participant', date_of_birth: '1985-03-04', sex: 'female', phone: '555 1234', consent_on: today, bank_bsb: '064000',
+      bank_account: '12345678', level: 'LV2', health_notes: 'should not be stored',
+    })).json;
     assert.equal(p.bank_bsb, '064-000', 'a BSB typed without the dash is stored with it');
-    assert.deepEqual([p.current_level, p.enrolled_on, p.card_issued_on], ['LV2', today, today]);
+    assert.deepEqual([p.current_level, p.enrolled_on, p.card_issued_on], ['LV0', today, today]);
     assert.equal('health_notes' in p, false);
-    assert.equal((await officerCall('POST', '/participants', { full_name: 'Bad Level', level: 'LV9' })).status, 422);
 
     const edited = await officerCall('PATCH', `/participants/${p.id}`, { external_ref: 'FFD-001', workplace: 'Treasury', phone: '' });
     assert.deepEqual([edited.json.external_ref, edited.json.workplace, edited.json.phone], ['FFD-001', 'Treasury', null]);

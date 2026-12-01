@@ -10,8 +10,9 @@ import type {
 
 /**
  * Changes a participant's level, which changes their allowance. When they are
- * ready to move up, the level and the reason (the phase they completed) come
- * filled in; the officer still confirms, because this changes pay.
+ * ready to move up, the level and the reason (the phase they completed, or
+ * being verified) come filled in; the officer still confirms, because this
+ * changes pay. Nobody leaves LV0 until verified.
  */
 export function LevelForm({ participant, onSaved, onClose }: {
   participant: PublicHealthParticipant;
@@ -24,7 +25,8 @@ export function LevelForm({ participant, onSaved, onClose }: {
   const [level, setLevel] = useState<PublicHealthTierCode>(ready ?? participant.current_level);
   const [reason, setReason] = useState(ready && metPhase
     ? `Attended ${attendedText(metPhase)} sessions in ${phaseText(metPhase)}`
-    : '');
+    : ready ? 'Verified' : '');
+  const unverified = participant.current_level === 'LV0' ? participant.verification_missing : [];
   const [tiers, setTiers] = useState<PublicHealthTier[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -67,6 +69,9 @@ export function LevelForm({ participant, onSaved, onClose }: {
       size="sm"
     >
       <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); if (!unchanged) save(); }}>
+        {unverified.length > 0 && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Not verified. Missing {unverified.join(', ')}.</p>
+        )}
         <fieldset className="overflow-hidden rounded-xl border border-gray-200">
           <legend className="sr-only">Level</legend>
           <div className="flex justify-between bg-gray-50 px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-gray-500" aria-hidden="true">
@@ -74,12 +79,13 @@ export function LevelForm({ participant, onSaved, onClose }: {
           </div>
           {LEVELS.map((code) => {
             const selected = level === code;
+            const locked = unverified.length > 0 && code !== 'LV0';
             return (
               <label
                 key={code}
-                className={`flex cursor-pointer items-center gap-3 border-t border-gray-100 px-4 py-3 text-sm transition-colors ${selected ? 'bg-[#eef3fb]' : 'hover:bg-gray-50'}`}
+                className={`flex items-center gap-3 border-t border-gray-100 px-4 py-3 text-sm transition-colors ${locked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'} ${selected ? 'bg-[#eef3fb]' : locked ? '' : 'hover:bg-gray-50'}`}
               >
-                <input type="radio" name="level" value={code} checked={selected} onChange={() => setLevel(code)} className="h-4 w-4 shrink-0 accent-brand" />
+                <input type="radio" name="level" value={code} checked={selected} disabled={locked} onChange={() => setLevel(code)} className="h-4 w-4 shrink-0 accent-brand" />
                 <LevelBadge level={code} />
                 {code === participant.current_level && <span className="text-xs font-medium text-gray-500">Current</span>}
                 <span className="ml-auto font-medium tabular-nums text-gray-900">{allowance(code)}</span>

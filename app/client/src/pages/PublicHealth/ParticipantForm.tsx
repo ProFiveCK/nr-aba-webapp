@@ -5,9 +5,9 @@ import { Button, Modal, ModalActions } from '../../components/Ui';
 import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { todayIsoDate } from '../../lib/date';
 import { Field, FieldSet, INPUT } from './fields';
-import { LEVELS, departmentText, formatBsbInput } from '../../features/public-health/format';
+import { departmentText, formatBsbInput } from '../../features/public-health/format';
 import type {
-  DepartmentProfile, PublicHealthDuplicateMatch, PublicHealthParticipant, PublicHealthParticipantRecord, PublicHealthTierCode,
+  DepartmentProfile, PublicHealthDuplicateMatch, PublicHealthParticipant, PublicHealthParticipantRecord,
 } from '../../features/public-health/types';
 
 const FIELDS = [
@@ -19,7 +19,7 @@ const FIELDS = [
 type FormState = Record<(typeof FIELDS)[number], string>;
 
 /**
- * Registers a participant, at the level the officer assigns, or edits their
+ * Registers a participant, who starts at LV0 until verified, or edits their
  * master record. Officers only: it carries bank details. Blank fields are
  * sent as blank so a value can be cleared. Nothing about health is kept here.
  * A new registration is first checked for possible duplicates; the officer
@@ -36,7 +36,6 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
     if (!participant) initial.enrolled_on = todayIsoDate();
     return initial;
   });
-  const [level, setLevel] = useState<PublicHealthTierCode>('LV1');
   const [departments, setDepartments] = useState<DepartmentProfile[]>([]);
 
   useEffect(() => {
@@ -76,7 +75,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
       }
       const record = participant
         ? await apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${participant.id}`, payload)
-        : await apiClient.post<PublicHealthParticipantRecord>('/public-health/participants', { ...payload, level });
+        : await apiClient.post<PublicHealthParticipantRecord>('/public-health/participants', payload);
       addToast(participant ? 'Participant details saved.' : `${record.full_name} registered as ${record.status} at ${record.current_level}.`, 'success');
       onSaved(record);
       onClose();
@@ -150,14 +149,7 @@ export function ParticipantForm({ participant, onSaved, onClose }: {
         </FieldSet>
 
         <FieldSet title="Programme">
-          <div className={`grid gap-3 ${participant ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-            {!participant && (
-              <Field label="Level">
-                <select value={level} onChange={(e) => setLevel(e.target.value as PublicHealthTierCode)} className={INPUT}>
-                  {LEVELS.map((code) => <option key={code} value={code}>{code}</option>)}
-                </select>
-              </Field>
-            )}
+          <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Enrolled on">
               <AustralianDateInput value={form.enrolled_on} onChange={(e) => set('enrolled_on')(e.target.value)} className={INPUT} name="enrolled_on" />
             </Field>

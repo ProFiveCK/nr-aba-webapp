@@ -131,6 +131,10 @@ export interface PublicHealthParticipant {
   village?: string | null;
   status: 'active' | 'inactive';
   inactive_reason?: 'deactivated' | 'older_excel_import' | 'not_recorded' | null;
+  /** The day they left, when known. */
+  withdrawn_on?: string | null;
+  /** Why they left; officers only. */
+  withdrawal_reason?: string | null;
   external_ref?: string | null;
   date_of_birth?: string | null;
   sex?: 'female' | 'male' | null;
@@ -434,4 +438,39 @@ export interface PublicHealthLogin {
   created_at: string;
   /** Fit for Duty ticks beyond opening the app. */
   capabilities: string[];
+}
+
+/** What an objective is measured by: one of the monitoring report's totals. */
+export type PublicHealthIndicator = 'participants' | 'participation' | 'attendance' | 'retention' | 'pass_rate' | 'sessions';
+
+export interface PublicHealthObjective {
+  id: string;
+  objective: string;
+  indicator: PublicHealthIndicator;
+  target: number;
+}
+
+/** Counts for a reporting period, and the rates (%) worked from them; a rate is null with nothing to count. */
+export interface PublicHealthOutcomes {
+  participants: number;
+  /** Participants who attended at least once. */
+  attended: number;
+  withdrew: number;
+  phases: number;
+  passed: number;
+  moved_up: number;
+  participation: number | null;
+  attendance: number | null;
+  retention: number | null;
+  pass_rate: number | null;
+}
+
+export interface PublicHealthMonitoring {
+  from: string;
+  to: string;
+  totals: PublicHealthOutcomes & { sessions: number };
+  levels: { level: PublicHealthTierCode; phases: number; passed: number; pass_rate: number | null; moved_up: number }[];
+  departments: (PublicHealthOutcomes & { department_code: string | null; department_name: string | null })[];
+  months: { month: string; participants: number; attended: number; participation: number | null; attendance: number | null; sessions: number }[];
+  objectives: (PublicHealthObjective & { actual: number | null; met: boolean })[];
 }

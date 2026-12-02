@@ -57,6 +57,7 @@ export const HELP_TOPICS: HelpTopic[] = [
           '**Settings → Screening checklist:** each item the clinical lead names. Until there is one, a complete registration counts as verified.',
           '**Programmes → Add programme:** one per activity, with its category, when, where and points per session (10). Tick **Check-out** only where it is needed.',
           '**Calendar → Plan sessions:** each programme\'s sessions.',
+          '**Settings → Objectives:** each objective, what measures it and the target.',
           '**Logins:** add your staff.',
           '**Participants:** register or import everyone, then **Print cards**.',
           'Run one small session end to end before the first large one.',
@@ -158,7 +159,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         heading: 'Leaving the programme',
         who: OFFICER,
         points: [
-          '**Deactivate participant** (on the record) leaves them out of new pay runs and stops their card. **Reactivate** brings them back.',
+          '**Deactivate participant** (on the record), with the reason they are leaving, leaves them out of new pay runs and stops their card. **Reactivate** brings them back.',
           '**Delete participant** only works for someone with no attendance and no pay runs.',
         ],
       },
@@ -371,6 +372,16 @@ export const HELP_TOPICS: HelpTopic[] = [
           'Active participants by level.',
           'By department: registrations against target and attendance rate.',
           'By month: sessions, check-ins and people attended.',
+        ],
+      },
+      {
+        heading: 'Monitoring',
+        text: '**Monitoring** evaluates the programme over a period you choose.',
+        points: [
+          '**Objectives**: each against its target, met or not.',
+          '**Participation** is the share of participants who attended at least once; **attendance** the share of sessions they attended; **retention** the share who did not leave.',
+          '**Phases by level**: phases completed, passed, and people moved up.',
+          '**By department** and **by month**, with a chart of the monthly trend.',
         ],
       },
     ],

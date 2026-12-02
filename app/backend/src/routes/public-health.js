@@ -9,7 +9,7 @@ import { encryptSecret, decryptSecret } from '../services/encryption.js';
 import { recordAudit } from '../services/auditService.js';
 import { PASS_HASH_ROUNDS, PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
-import { ServiceError, notFound } from '../lib/serviceError.js';
+import { ServiceError, badRequest, notFound } from '../lib/serviceError.js';
 import bcrypt from 'bcryptjs';
 import {
   attendedNothing, bankDetailsComplete, clashingPayDates, departmentLabel, duplicatesOf, entryPays, financialYearEnd, levelRank, nameKey, newCardCode,
@@ -22,6 +22,7 @@ import attendanceRouter from './public-health-attendance.js';
 import dashboardRouter from './public-health-dashboard.js';
 import screeningRouter from './public-health-screening.js';
 import loginsRouter from './public-health-logins.js';
+import monitoringRouter from './public-health-monitoring.js';
 
 const router = express.Router();
 
@@ -57,6 +58,7 @@ const participantValidators = (creating, prefix = '') => {
     field('enrolled_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The enrolment date must be a date.'),
     field('consent_on').optional({ nullable: true, checkFalsy: true }).isISO8601({ strict: true }).withMessage('The consent date must be a date.'),
     field('status').optional().isIn(['active', 'inactive']).withMessage('Status must be active or inactive.'),
+    field('withdrawal_reason').optional({ nullable: true }).isString().isLength({ max: 200 }),
     field('department_profile_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Choose a department from the list.'),
   ];
 };
@@ -79,6 +81,18 @@ const duplicateReference = (err) => {
   if (err.code === '23503' && /department_profile/.test(err.constraint || '')) return new ServiceError(400, 'Choose a department from the list.');
   return err;
 };
+
+/**
+ * Leaving keeps the day and why, for retention and withdrawal rates; coming
+ * back clears them.
+ */
+async function statusFields(db, status, reason) {
+  if (status === 'active') return { status, withdrawn_on: null, withdrawal_reason: null };
+  const text = String(reason ?? '').trim();
+  if (!text) throw badRequest('Give the reason they are leaving.');
+  const { rows: [{ today }] } = await db.query(`SELECT ${TODAY_SQL} AS today`);
+  return { status, withdrawn_on: today, withdrawal_reason: text };
+}
 
 /**
  * Writes the fields of `updates` that differ from `existing` and audits
@@ -622,7 +636,7 @@ router.post(
       // timestamp. For older imports, that identifies their actual import day.
       const { rows } = await client.query(
         `UPDATE public_health_participants p
-            SET status = 'active', updated_at = NOW(),
+            SET status = 'active', updated_at = NOW(), withdrawn_on = NULL, withdrawal_reason = NULL,
                 consent_on = COALESCE(p.consent_on, (
                   SELECT (a.created_at AT TIME ZONE 'Pacific/Nauru')::date
                     FROM audit_log a
@@ -661,7 +675,10 @@ router.patch(
     await withTransaction(pool, async (client) => {
       const { rows: [existing] } = await client.query('SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
       if (!existing) throw notFound('Participant not found.');
-      const updates = { ...participantFields(req.body), ...collectUpdates(req.body, ['status']) };
+      const updates = participantFields(req.body);
+      if (req.body.status !== undefined && req.body.status !== existing.status) {
+        Object.assign(updates, await statusFields(client, req.body.status, req.body.withdrawal_reason));
+      }
       // Compare the plain account number: an unchanged one is not rewritten or audited as changed.
       const bankAccount = req.body.bank_account ? String(req.body.bank_account).trim() : null;
       if (req.body.bank_account !== undefined && bankAccount !== (decryptSecret(existing.bank_account_enc) || null)) {
@@ -681,7 +698,9 @@ router.delete(
     if (!handleValidation(req, res)) return;
     try {
       const { rowCount } = await pool.query(
-        `UPDATE public_health_participants SET status = 'inactive', updated_at = NOW() WHERE id = $1`,
+        `UPDATE public_health_participants
+            SET status = 'inactive', updated_at = NOW(), withdrawn_on = CASE WHEN status = 'inactive' THEN withdrawn_on ELSE ${TODAY_SQL} END
+          WHERE id = $1`,
         [req.params.id]
       );
       if (!rowCount) {
@@ -1409,6 +1428,6 @@ router.post(
 );
 
 // Attendance: programmes, sessions, scanning, cards and the single participant record.
-router.use(attendanceRouter, dashboardRouter, screeningRouter, loginsRouter);
+router.use(attendanceRouter, dashboardRouter, screeningRouter, loginsRouter, monitoringRouter);
 
 export default router;

@@ -170,7 +170,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     const viaEdit = await addParticipant('Manually Edited Status');
     const unknown = await addParticipant('Older Inactive Record');
     assert.equal((await call('DELETE', `/participants/${viaDeactivate}`)).status, 204);
-    assert.equal((await call('PATCH', `/participants/${viaEdit}`, { status: 'inactive' })).status, 200);
+    assert.equal((await call('PATCH', `/participants/${viaEdit}`, { status: 'inactive', withdrawal_reason: 'Left the public service' })).status, 200);
     await pool.query("UPDATE public_health_participants SET status = 'inactive' WHERE id = $1", [unknown]);
     const list = new Map((await call('GET', '/participants')).json.map((row) => [row.id, row.inactive_reason]));
     assert.deepEqual([list.get(viaDeactivate), list.get(viaEdit), list.get(unknown)], ['deactivated', 'deactivated', 'not_recorded']);

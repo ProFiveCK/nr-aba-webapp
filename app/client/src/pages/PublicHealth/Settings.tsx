@@ -7,6 +7,7 @@ import { LoadingState } from '../../components/Ui';
 import { HEADER_PRESETS } from '../../lib/constants';
 import { LEVELS, portalLink } from '../../features/public-health/format';
 import { INPUT, LevelBadge } from './fields';
+import { Objectives } from './Objectives';
 import type { PublicHealthScreeningItem, PublicHealthSettings, PublicHealthTier, PublicHealthTierCode } from '../../features/public-health/types';
 
 const SOURCE = HEADER_PRESETS['CBA-RON'];
@@ -193,6 +194,8 @@ export function SettingsPanel() {
           </button>
         </div>
       </section>
+
+      <Objectives />
 
       <ScreeningChecklist items={screeningItems} onChange={setScreeningItems} />
 

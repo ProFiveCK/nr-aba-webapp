@@ -14,6 +14,7 @@ import {
   portalLink, registrationGap, screeningText, share, useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge, ReasonDialog } from './fields';
+import { MenuButton } from './MenuButton';
 import { AttendanceMeter, QrCode } from './charts';
 import { LevelForm } from './LevelForm';
 import { ParticipantForm } from './ParticipantForm';
@@ -164,10 +165,17 @@ export function ParticipantProfile() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2 lg:max-w-md lg:justify-end">
-            {isManager && <button onClick={() => setDialog('level')} className="toolbar-button">Change level</button>}
-            {isManager && !record.payment_hold && <button onClick={() => setDialog('hold')} className="toolbar-button">Hold payment</button>}
             {canRegister && <button onClick={() => setDialog('edit')} className="toolbar-button"><Pencil size={15} aria-hidden="true" />Edit details</button>}
             <button onClick={() => printParticipantReport(record, { showAllowance: seesPay })} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print</button>
+            {isManager && (
+              <MenuButton label="More" items={[
+                { label: 'Change level', onSelect: () => setDialog('level') },
+                { label: 'Hold payment', onSelect: () => setDialog('hold'), hidden: Boolean(record.payment_hold) },
+                { label: 'Deactivate participant', onSelect: () => setDialog('leave'), hidden: record.status !== 'active' },
+                { label: 'Reactivate participant', onSelect: reactivate, hidden: record.status === 'active' },
+                { label: deleting ? 'Deleting…' : 'Delete participant', onSelect: deleteParticipant, disabled: deleting, danger: true },
+              ]} />
+            )}
           </div>
         </div>
         <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-gray-100 pt-4 text-sm sm:grid-cols-3 lg:grid-cols-6">
@@ -379,16 +387,6 @@ export function ParticipantProfile() {
                 </Row>
               )}
             </dl>
-            {isManager && (
-              <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-gray-100 pt-3">
-                {record.status === 'active'
-                  ? <button onClick={() => setDialog('leave')} className="text-xs font-semibold text-rose-700 hover:underline">Deactivate participant</button>
-                  : <button onClick={reactivate} className="text-xs font-semibold text-brand hover:underline">Reactivate participant</button>}
-                <button onClick={deleteParticipant} disabled={deleting} className="text-xs font-semibold text-rose-700 hover:underline disabled:opacity-50">
-                  {deleting ? 'Deleting…' : 'Delete participant'}
-                </button>
-              </div>
-            )}
           </section>
 
           <section className="app-panel p-5">

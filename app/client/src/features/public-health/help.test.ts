@@ -13,6 +13,7 @@ describe('Fit for Duty help', () => {
     expect(helpTopicsFor(pm).map((t) => t.id)).toEqual(HELP_TOPICS.map((t) => t.id));
     expect(headings(helpTopicsFor(pm), 'pay')).toContain('Payment holds');
     expect(headings(helpTopicsFor(pm), 'calendar')).toEqual(['Planning sessions', 'Changes', 'On the day']);
+    expect(headings(helpTopicsFor(pm), 'participants')).toContain('Moving up a level');
   });
 
   it('shows data entry staff check-in and participant updates, not setup, logins, portal or pay', () => {

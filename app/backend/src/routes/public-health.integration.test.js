@@ -406,7 +406,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     }
   });
 
-  test('verified participants at LV0 move to LV1 together, and nobody else moves', async () => {
+  test('everyone selected who is ready moves up together, and nobody else moves', async () => {
     const verified = (await call('POST', '/participants', { full_name: 'Verified Starter' })).json.id;
     const unverified = (await call('POST', '/participants', { full_name: 'Unverified Starter' })).json.id;
     const already = await addParticipant('Already Paid', 'LV2');
@@ -416,15 +416,15 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
     });
     const ids = [verified, unverified, already];
-    assert.equal((await app.call('POST', '/api/public-health/participants/move-to-level-1', { token: staff.token, body: { participant_ids: ids } })).status, 403);
+    assert.equal((await app.call('POST', '/api/public-health/participants/move-up', { token: staff.token, body: { participant_ids: ids } })).status, 403);
 
-    const res = await call('POST', '/participants/move-to-level-1', { participant_ids: ids });
+    const res = await call('POST', '/participants/move-up', { participant_ids: ids });
     assert.deepEqual([res.status, res.json], [200, { moved: 1, skipped: 2 }]);
     assert.deepEqual(
       await Promise.all(ids.map(async (id) => (await summary(id)).current_level)), ['LV1', 'LV0', 'LV2']);
-    const audit = await lastAudit(pool, 'public_health.participants.moved_to_level_1');
-    assert.deepEqual(audit.metadata.participant_ids, [verified]);
-    assert.deepEqual((await call('POST', '/participants/move-to-level-1', { participant_ids: ids })).json, { moved: 0, skipped: 3 });
+    const audit = await lastAudit(pool, 'public_health.participants.moved_up');
+    assert.deepEqual(audit.metadata.moves, [{ id: verified, from: 'LV0', to: 'LV1' }]);
+    assert.deepEqual((await call('POST', '/participants/move-up', { participant_ids: ids })).json, { moved: 0, skipped: 3 });
   });
 
   test('a spreadsheet update changes only what differs, never clears or touches bank details, and is all or nothing', async () => {

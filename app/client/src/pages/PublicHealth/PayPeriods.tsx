@@ -12,6 +12,7 @@ import { HEADER_PRESETS } from '../../lib/constants';
 import { printReport } from '../../lib/print';
 import { formatDate } from '../../lib/date';
 import { ReasonDialog } from './fields';
+import { MenuButton } from './MenuButton';
 import type { HeaderData } from '../Generator/types';
 import type {
   PublicHealthPayChange, PublicHealthPayPeriod, PublicHealthPeriodEntry, PublicHealthProjection, PublicHealthSettings,
@@ -324,13 +325,15 @@ export function PayPeriods() {
             </div>
             <div className="flex flex-wrap gap-2">
               <button onClick={() => setSelected(null)} disabled={deleting} className="toolbar-button">Back</button>
-              {isManager && selected.can_delete && (
-                <button onClick={() => void deleteDrafts([selected])} className="toolbar-button text-rose-700"
-                  disabled={deleting || detailLoading || generating || refreshing || saving}>Delete draft</button>
+              {isManager && isDraft && (
+                <MenuButton label="More" items={[
+                  { label: refreshing ? 'Updating…' : 'Update amounts', onSelect: () => void refreshAmounts(), disabled: refreshing || deleting },
+                  { label: 'Delete draft', onSelect: () => void deleteDrafts([selected]), danger: true, hidden: !selected.can_delete,
+                    disabled: deleting || detailLoading || generating || refreshing || saving },
+                ]} />
               )}
-              {isManager && <button onClick={saveEntries} disabled={!isDraft || !dirty || saving || deleting} className="toolbar-button">Save changes</button>}
-              {isManager && isDraft && <button onClick={refreshAmounts} disabled={refreshing || deleting} className="toolbar-button">{refreshing ? 'Updating…' : 'Update amounts'}</button>}
               <button onClick={handlePrintSummary} className="toolbar-button">Print Summary</button>
+              {isManager && isDraft && <button onClick={saveEntries} disabled={!dirty || saving || deleting} className="toolbar-button">Save changes</button>}
               {isManager && (
                 <button onClick={generateAba} disabled={!isDraft || generating || deleting} className="toolbar-button wellness-primary">
                   {generating ? 'Generating…' : 'Generate ABA'}

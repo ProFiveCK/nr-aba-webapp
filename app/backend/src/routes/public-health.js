@@ -12,11 +12,11 @@ import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
 import bcrypt from 'bcryptjs';
 import {
-  attendedNothing, bankDetailsComplete, clashingPayDates, duplicatesOf, levelRank, nameKey, newCardCode, newTemporaryPassword, paidByDefault,
-  participantCode, payWindow, possibleDuplicates, STARTING_LEVEL, tally,
+  attendedNothing, bankDetailsComplete, clashingPayDates, departmentLabel, duplicatesOf, entryPays, financialYearEnd, levelRank, nameKey, newCardCode,
+  newTemporaryPassword, paidByDefault, participantCode, payDatesLeft, payWindow, possibleDuplicates, scaleCounts, STARTING_LEVEL, tally,
 } from '../lib/fitForDutyRules.js';
 import {
-  attendanceBy, heldSessions, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings,
+  attendanceBy, heldSessions, latestBatchOf, loadParticipantRecord, loadParticipantSummaries, loadProgrammeSettings, TODAY_SQL,
 } from '../services/publicHealthRecords.js';
 import attendanceRouter from './public-health-attendance.js';
 import dashboardRouter from './public-health-dashboard.js';
@@ -147,13 +147,13 @@ async function insertParticipant(client, fields) {
   }
 }
 
-/** Each active participant's level, allowance and attendance in a pay run's window. */
-async function payRunPeople(client, paidDate) {
+/** Each active participant's (or one's) level, allowance, payment hold and attendance in a pay run's window. */
+async function payRunPeople(client, paidDate, participantId = null) {
   const { from, to } = payWindow(paidDate);
   const sessions = await heldSessions(client, from, to);
-  const attended = await attendanceBy(client, sessions.map((s) => s.id));
+  const attended = await attendanceBy(client, sessions.map((s) => s.id), participantId);
   const { rows } = await client.query(
-    `SELECT p.id, COALESCE(l.level, 'LV1') AS level, COALESCE(t.monthly_amount, 0) AS amount
+    `SELECT p.id, COALESCE(l.level, 'LV1') AS level, COALESCE(t.monthly_amount, 0) AS amount, p.payment_hold
        FROM public_health_participants p
        LEFT JOIN LATERAL (
          SELECT level
@@ -164,38 +164,78 @@ async function payRunPeople(client, paidDate) {
           LIMIT 1
        ) l ON TRUE
        LEFT JOIN public_health_tiers t ON t.code = COALESCE(l.level, 'LV1')
-      WHERE p.status = 'active'
+      WHERE p.status = 'active' AND ($1::uuid IS NULL OR p.id = $1)
       ORDER BY p.id
-      FOR KEY SHARE OF p`
+      FOR KEY SHARE OF p`,
+    [participantId]
   );
   return rows.map((row) => ({ ...row, attendance: tally(sessions, attended.get(row.id) || new Set(), from, to) }));
 }
 
+/** What a pay run row pays, in SQL: as entryPays in fitForDutyRules.js. */
+const PAYS_SQL = '(CASE WHEN active THEN amount ELSE 0 END + repayment)';
+
 /**
- * Writes a pay run's schedule: every active participant at their current
- * level and that level's amount, paid unless they are at LV0 or came to none
- * of the sessions held in the 14 days before the pay date. Creating a pay run
- * and updating a draft both come here, so the two always agree.
+ * Writes a pay run's schedule, or one participant's row of it: every active
+ * participant at their current level and that level's amount, paid unless
+ * they are at LV0, their payment is held, or they came to none of the
+ * sessions held in the 14 days before the pay date. Payments the bank
+ * returned from earlier runs, not yet repaid in another, are repaid here
+ * unless the payment is held. Creating a pay run, updating a draft, and a
+ * hold or returned payment reaching a draft all come here, so they always
+ * agree.
  *
- * `overrides` holds the officer's own ticks and unticks, by participant id;
- * they stand while they still differ from what the rule would choose.
+ * The officer's own ticks and unticks stand while they still differ from
+ * what the rule would choose.
  */
-async function writeEntries(client, period, overrides = new Map()) {
-  await client.query('DELETE FROM public_health_period_entries WHERE period_id = $1', [period.id]);
-  const rows = (await payRunPeople(client, period.paid_date)).map((person) => {
-    const auto = paidByDefault(person.level, person.attendance);
-    const chosen = overrides.has(person.id) ? overrides.get(person.id) : auto;
-    const active = person.level !== 'LV0' && chosen;
-    return [person.id, person.level, active, person.amount, active !== auto, person.attendance.held, person.attendance.attended];
+async function writeEntries(client, period, participantId = null) {
+  const scope = [period.id, participantId];
+  const mine = 'period_id = $1 AND ($2::uuid IS NULL OR participant_id = $2)';
+  const { rows: chosen } = await client.query(
+    `SELECT participant_id, active FROM public_health_period_entries WHERE ${mine} AND is_manual_override`, scope);
+  const overrides = new Map(chosen.map((r) => [r.participant_id, r.active]));
+  await client.query(`DELETE FROM public_health_period_entries WHERE ${mine}`, scope);
+  await client.query(
+    'UPDATE public_health_period_entries SET repaid_in = NULL WHERE repaid_in = $1 AND ($2::uuid IS NULL OR participant_id = $2)', scope);
+  const { rows: returned } = await client.query(
+    `SELECT participant_id, sum(${PAYS_SQL}) AS owed
+       FROM public_health_period_entries
+      WHERE returned_on IS NOT NULL AND repaid_in IS NULL AND ($2::uuid IS NULL OR participant_id = $2) AND period_id <> $1
+      GROUP BY participant_id`, scope);
+  const owed = new Map(returned.map((r) => [r.participant_id, Number(r.owed)]));
+  const rows = (await payRunPeople(client, period.paid_date, participantId)).map((person) => {
+    const held = person.payment_hold || null;
+    const auto = paidByDefault(person.level, person.attendance, held);
+    const active = person.level !== 'LV0' && !held && (overrides.has(person.id) ? overrides.get(person.id) : auto);
+    const repayment = held ? 0 : owed.get(person.id) || 0;
+    return [person.id, person.level, active, person.amount, active !== auto, person.attendance.held, person.attendance.attended, held, repayment];
   });
   const column = (i) => rows.map((row) => row[i]);
   const { rowCount } = await client.query(
     `INSERT INTO public_health_period_entries
-       (period_id, participant_id, level, active, amount, is_manual_override, sessions_held, sessions_attended)
-     SELECT $1, * FROM unnest($2::uuid[], $3::text[], $4::boolean[], $5::numeric[], $6::boolean[], $7::int[], $8::int[])`,
-    [period.id, column(0), column(1), column(2), column(3), column(4), column(5), column(6)]
+       (period_id, participant_id, level, active, amount, is_manual_override, sessions_held, sessions_attended, hold_reason, repayment)
+     SELECT $1, * FROM unnest($2::uuid[], $3::text[], $4::boolean[], $5::numeric[], $6::boolean[], $7::int[], $8::int[], $9::text[], $10::numeric[])`,
+    [period.id, column(0), column(1), column(2), column(3), column(4), column(5), column(6), column(7), column(8)]
+  );
+  await client.query(
+    `UPDATE public_health_period_entries SET repaid_in = $1
+      WHERE returned_on IS NOT NULL AND repaid_in IS NULL AND period_id <> $1 AND participant_id = ANY($2::uuid[])`,
+    [period.id, rows.filter((row) => row[8] > 0).map((row) => row[0])]
   );
   return rowCount;
+}
+
+/** One participant's row in each draft pay run they are in, brought up to date after a hold or a returned payment. */
+async function refreshDrafts(client, participantId) {
+  const { rows } = await client.query(
+    `SELECT p.* FROM public_health_pay_periods p
+      WHERE p.status = 'draft'
+        AND EXISTS (SELECT 1 FROM public_health_period_entries e WHERE e.period_id = p.id AND e.participant_id = $1)
+      ORDER BY p.paid_date
+        FOR UPDATE`,
+    [participantId]
+  );
+  for (const period of rows) await writeEntries(client, period, participantId);
 }
 
 // A reopened run can be a draft but still have ABA history. That includes
@@ -206,29 +246,20 @@ const PERIOD_CAN_DELETE_SQL = `
      WHERE ba.workflow_type = 'public_health' AND lower(ba.transactions->>'period_id') = p.id::text
   )`;
 
-/**
- * Pay runs with the review of their latest ABA batch. The batch records the
- * pay run it was generated from (metadata.period_id), so the review result is
- * read from the batch, never copied onto the pay run where the two could
- * disagree.
- */
+/** Pay runs with the review of their latest ABA batch. */
 const PERIOD_SQL = `
   SELECT p.*, (${PERIOD_CAN_DELETE_SQL}) AS can_delete,
          (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id) AS entry_count,
          (SELECT COUNT(*) FROM public_health_period_entries e WHERE e.period_id = p.id AND e.active) AS active_count,
-         b.code AS batch_code, b.stage AS review_stage, b.stage_updated_at AS reviewed_at, b.review_comments
+         b.code AS batch_code, b.stage AS review_stage, b.stage_updated_at AS reviewed_at,
+         (SELECT r.comments FROM batch_reviews r WHERE r.batch_id = b.batch_id
+           ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS review_comments
     FROM public_health_pay_periods p
-    LEFT JOIN LATERAL (
-      SELECT ba.code, ba.stage, ba.stage_updated_at,
-             (SELECT r.comments FROM batch_reviews r WHERE r.batch_id = ba.batch_id
-               ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS review_comments
-        FROM batch_archives ba
-       WHERE ba.workflow_type = 'public_health'
-         AND ba.deleted_at IS NULL
-         AND ba.transactions->>'period_id' = p.id::text
-       ORDER BY ba.created_at DESC
-       LIMIT 1
-    ) b ON TRUE`;
+    LEFT JOIN LATERAL (${latestBatchOf('p')}) b ON TRUE`;
+
+/** A date as people write it: 4 December 2026. */
+const longDate = (date) => new Date(`${date}T00:00:00Z`)
+  .toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 async function getPeriod(id, db = pool) {
   const { rows } = await db.query(`${PERIOD_SQL} WHERE p.id = $1`, [id]);
@@ -868,6 +899,41 @@ router.post(
   }
 );
 
+// ===== Projected cost =====
+// What allowances will cost each fortnight and to the end of the financial
+// year: at today's level mix, and with that mix scaled to the expected
+// number of participants.
+router.get('/projection', SEE_PAY, async (_req, res) => {
+  const [{ rows: levels }, { rows: [dates] }, settings] = await Promise.all([
+    pool.query(
+      `SELECT t.code, t.monthly_amount AS allowance, count(p.id)::int AS participants
+         FROM public_health_tiers t
+         LEFT JOIN (
+           SELECT p.id, COALESCE(l.level, 'LV1') AS level
+             FROM public_health_participants p
+             LEFT JOIN LATERAL (
+               SELECT level FROM public_health_participant_levels
+                WHERE participant_id = p.id AND effective_to IS NULL
+                ORDER BY effective_from DESC LIMIT 1
+             ) l ON TRUE
+            WHERE p.status = 'active'
+         ) p ON p.level = t.code
+        GROUP BY t.code, t.monthly_amount, t.sort_order
+        ORDER BY t.sort_order`
+    ),
+    pool.query(`SELECT max(paid_date) AS latest, ${TODAY_SQL} AS today FROM public_health_pay_periods`),
+    loadProgrammeSettings(),
+  ]);
+  const target = settings.participant_target;
+  const atTarget = scaleCounts(levels.map((l) => l.participants), target);
+  res.json({
+    target,
+    year_end: financialYearEnd(dates.today),
+    pay_dates_left: payDatesLeft(dates.latest, dates.today).length,
+    levels: levels.map((l, i) => ({ code: l.code, allowance: Number(l.allowance), participants: l.participants, at_target: atTarget[i] })),
+  });
+});
+
 // ===== Pay periods =====
 router.get('/pay-periods', SEE_PAY, async (_req, res) => {
   const { rows } = await pool.query(`${PERIOD_SQL} ORDER BY p.created_at DESC`);
@@ -892,9 +958,7 @@ router.post(
         [from, to]
       );
       if (clash) {
-        const day = new Date(`${clash.paid_date}T00:00:00Z`)
-          .toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-        throw new ServiceError(409, `The pay run for ${day} already pays for some of these days. Choose a pay date at least 14 days from it.`);
+        throw new ServiceError(409, `The pay run for ${longDate(clash.paid_date)} already pays for some of these days. Choose a pay date at least 14 days from it.`);
       }
       const { rows } = await client.query(
         `INSERT INTO public_health_pay_periods (paid_date, created_by)
@@ -968,12 +1032,10 @@ router.post(
       if (!period) throw notFound('Pay period not found.');
       if (period.status !== 'draft') throw new ServiceError(400, 'Only a draft pay run can be updated.');
       const totals = async () => (await client.query(
-        `SELECT count(*) FILTER (WHERE active AND amount > 0)::int AS paid, COALESCE(sum(amount) FILTER (WHERE active), 0) AS total
+        `SELECT count(*) FILTER (WHERE ${PAYS_SQL} > 0)::int AS paid, COALESCE(sum(${PAYS_SQL}), 0) AS total
            FROM public_health_period_entries WHERE period_id = $1`, [period.id])).rows[0];
       const before = await totals();
-      const { rows: chosen } = await client.query(
-        'SELECT participant_id, active FROM public_health_period_entries WHERE period_id = $1 AND is_manual_override', [period.id]);
-      await writeEntries(client, period, new Map(chosen.map((r) => [r.participant_id, r.active])));
+      await writeEntries(client, period);
       await client.query('UPDATE public_health_pay_periods SET updated_at = NOW() WHERE id = $1', [period.id]);
       return { period, before, after: await totals() };
     });
@@ -1003,24 +1065,38 @@ router.get(
       }
       const { rows: entries } = await pool.query(
         `SELECT e.id, e.participant_id, e.level, e.active, e.amount, e.is_manual_override,
-                e.sessions_held, e.sessions_attended,
-                p.full_name, p.participant_no, p.bank_bsb, p.bank_account_enc, p.bank_account_name, p.village
+                e.sessions_held, e.sessions_attended, e.hold_reason, e.repayment, e.returned_on, e.returned_reason,
+                rp.paid_date AS repaid_on,
+                p.full_name, p.participant_no, p.bank_bsb, p.bank_account_enc, p.bank_account_name, p.village,
+                dp.department_code, dp.division_code, dp.name AS department_name
            FROM public_health_period_entries e
            JOIN public_health_participants p ON p.id = e.participant_id
+           LEFT JOIN department_profiles dp ON dp.id = p.department_profile_id
+           LEFT JOIN public_health_pay_periods rp ON rp.id = e.repaid_in
           WHERE e.period_id = $1
           ORDER BY p.full_name`,
         [period.id]
       );
+      const { rows: [previous] } = await pool.query(
+        'SELECT id, paid_date FROM public_health_pay_periods WHERE paid_date < $1 ORDER BY paid_date DESC LIMIT 1', [period.paid_date]);
       // View-only managers see who is paid, not where the money goes.
       const withBank = seesBankDetails(req.user);
       res.json({
         ...period,
+        previous: previous || null,
+        changes: previous ? await changesSince(previous.id, period.id) : [],
         entries: entries.map((e) => {
-          const { bank_account_enc, participant_no: number, bank_bsb: bsb, bank_account_name: accountName, ...rest } = e;
+          const {
+            bank_account_enc, participant_no: number, bank_bsb: bsb, bank_account_name: accountName,
+            department_code: department, division_code: division, department_name: departmentName, ...rest
+          } = e;
           const bankAccount = decryptSecret(bank_account_enc);
           return {
             ...rest,
+            repayment: Number(e.repayment),
+            pays: entryPays(e),
             participant_code: participantCode(number),
+            department_label: departmentLabel(department, division, departmentName),
             ...(withBank ? { bank_bsb: bsb, bank_account_name: accountName, bank_account: bankAccount } : {}),
             bank_ready: bankDetailsComplete(bsb, bankAccount),
             no_attendance: e.sessions_held !== null && attendedNothing({ held: e.sessions_held, attended: e.sessions_attended }),
@@ -1033,6 +1109,29 @@ router.get(
     }
   }
 );
+
+/**
+ * Who a pay run pays differently from the one before: newly paid, no longer
+ * paid, or paid at another level or amount.
+ */
+async function changesSince(previousId, periodId) {
+  const { rows } = await pool.query(
+    `WITH now AS (SELECT participant_id, level, ${PAYS_SQL} AS pays FROM public_health_period_entries WHERE period_id = $1),
+          before AS (SELECT participant_id, level, ${PAYS_SQL} AS pays FROM public_health_period_entries WHERE period_id = $2)
+     SELECT p.id AS participant_id, p.full_name, p.participant_no,
+            before.level AS before_level, COALESCE(before.pays, 0) AS before_amount,
+            now.level AS after_level, COALESCE(now.pays, 0) AS after_amount
+       FROM now FULL JOIN before USING (participant_id)
+       JOIN public_health_participants p ON p.id = participant_id
+      WHERE COALESCE(now.pays, 0) <> COALESCE(before.pays, 0)
+         OR (COALESCE(now.pays, 0) > 0 AND now.level IS DISTINCT FROM before.level)
+      ORDER BY p.full_name`,
+    [periodId, previousId]
+  );
+  return rows.map(({ participant_no: number, before_amount: before, after_amount: after, ...row }) => ({
+    ...row, participant_code: participantCode(number), before_amount: Number(before), after_amount: Number(after),
+  }));
+}
 
 router.put(
   '/pay-periods/:id/entries',
@@ -1054,14 +1153,14 @@ router.put(
         let updated = 0;
         for (const e of entries) {
           const { rows: [entry] } = await client.query(
-            `SELECT level, sessions_held, sessions_attended FROM public_health_period_entries
+            `SELECT level, sessions_held, sessions_attended, hold_reason FROM public_health_period_entries
               WHERE period_id = $1 AND participant_id = $2`,
             [rows[0].id, e?.participant_id]
           );
           if (!entry) continue;
-          // LV0 (demoted, no payment) is never activatable — forced inactive.
-          const active = entry.level !== 'LV0' && e?.active === true;
-          const auto = paidByDefault(entry.level, { held: entry.sessions_held ?? 0, attended: entry.sessions_attended ?? 0 });
+          // LV0 and a held payment are never paid.
+          const active = entry.level !== 'LV0' && !entry.hold_reason && e?.active === true;
+          const auto = paidByDefault(entry.level, { held: entry.sessions_held ?? 0, attended: entry.sessions_attended ?? 0 }, entry.hold_reason);
           const { rowCount } = await client.query(
             `UPDATE public_health_period_entries
                 SET active = $1, is_manual_override = $2, updated_at = NOW()
@@ -1129,6 +1228,127 @@ router.patch(
     res.json(await getPeriod(before.id));
   }
 );
+
+// ===== Returned payments =====
+// A payment the bank sent back, recorded on an approved pay run's row. It is
+// repaid in the next draft pay run, unless the participant's payment is held.
+const returnedParams = [param('id').isUUID(), param('participantId').isUUID()];
+
+router.put(
+  '/pay-periods/:id/returned/:participantId',
+  MANAGE,
+  [...returnedParams, body('reason').isString().bail().trim().notEmpty().withMessage('Enter why it was returned.').isLength({ max: 200 })],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const reason = req.body.reason.trim();
+    await withTransaction(pool, async (client) => {
+      const { rows: [locked] } = await client.query('SELECT id FROM public_health_pay_periods WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!locked) throw notFound('Pay period not found.');
+      const period = await getPeriod(locked.id, client);
+      if (period.review_stage !== 'approved') throw new ServiceError(409, 'Only a payment in an approved pay run can be returned.');
+      const { rows: [entry] } = await client.query(
+        `UPDATE public_health_period_entries
+            SET returned_on = ${TODAY_SQL}, returned_reason = $3, returned_by = $4, updated_at = NOW()
+          WHERE period_id = $1 AND participant_id = $2 AND returned_on IS NULL AND ${PAYS_SQL} > 0
+          RETURNING participant_id, ${PAYS_SQL} AS pays`,
+        [period.id, req.params.participantId, reason, req.user.id]
+      );
+      if (!entry) throw new ServiceError(409, 'This pay run has no payment to them to return.');
+      await refreshDrafts(client, entry.participant_id);
+      await recordAudit({
+        client,
+        actor: req.user,
+        action: 'public_health.payment.returned',
+        entityType: 'public_health_participant',
+        entityId: entry.participant_id,
+        after: { period_id: period.id, paid_date: period.paid_date, amount: Number(entry.pays), reason },
+      });
+    });
+    res.json({ returned: true });
+  }
+);
+
+// A returned payment recorded by mistake, while it has not been repaid in a submitted pay run.
+router.delete('/pay-periods/:id/returned/:participantId', MANAGE, returnedParams, async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  await withTransaction(pool, async (client) => {
+    const { rows: [entry] } = await client.query(
+      `SELECT e.participant_id, e.returned_reason, rp.status AS repaid_status, rp.paid_date AS repaid_on
+         FROM public_health_period_entries e
+         LEFT JOIN public_health_pay_periods rp ON rp.id = e.repaid_in
+        WHERE e.period_id = $1 AND e.participant_id = $2 AND e.returned_on IS NOT NULL
+          FOR UPDATE OF e`,
+      [req.params.id, req.params.participantId]
+    );
+    if (!entry) throw notFound('No returned payment is recorded here.');
+    if (entry.repaid_status && entry.repaid_status !== 'draft') {
+      throw new ServiceError(409, `It was repaid in the pay run for ${longDate(entry.repaid_on)}.`);
+    }
+    await client.query(
+      `UPDATE public_health_period_entries
+          SET returned_on = NULL, returned_reason = NULL, returned_by = NULL, repaid_in = NULL, updated_at = NOW()
+        WHERE period_id = $1 AND participant_id = $2`,
+      [req.params.id, entry.participant_id]
+    );
+    await refreshDrafts(client, entry.participant_id);
+    await recordAudit({
+      client,
+      actor: req.user,
+      action: 'public_health.payment.return_removed',
+      entityType: 'public_health_participant',
+      entityId: entry.participant_id,
+      before: { period_id: req.params.id, reason: entry.returned_reason },
+    });
+  });
+  res.json({ returned: false });
+});
+
+// ===== Payment holds =====
+// A held payment leaves the participant out of pay runs, drafts included,
+// until it is released.
+router.put(
+  '/participants/:id/payment-hold',
+  MANAGE,
+  [param('id').isUUID(), body('reason').isString().bail().trim().notEmpty().withMessage('Enter why the payment is held.').isLength({ max: 200 })],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const reason = req.body.reason.trim();
+    await withTransaction(pool, async (client) => {
+      const { rows: [participant] } = await client.query(
+        `UPDATE public_health_participants
+            SET payment_hold = $2, payment_held_on = ${TODAY_SQL}, payment_held_by = $3, updated_at = NOW()
+          WHERE id = $1 RETURNING id`,
+        [req.params.id, reason, req.user.id]
+      );
+      if (!participant) throw notFound('Participant not found.');
+      await refreshDrafts(client, participant.id);
+      await recordAudit({
+        client, actor: req.user, action: 'public_health.payment.held', entityType: 'public_health_participant', entityId: participant.id, after: { reason },
+      });
+    });
+    res.json(await loadParticipantRecord(pool, req.params.id, req.user));
+  }
+);
+
+router.delete('/participants/:id/payment-hold', MANAGE, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  await withTransaction(pool, async (client) => {
+    const { rows: [participant] } = await client.query(
+      'SELECT id, payment_hold FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
+    if (!participant) throw notFound('Participant not found.');
+    if (!participant.payment_hold) return;
+    await client.query(
+      'UPDATE public_health_participants SET payment_hold = NULL, payment_held_on = NULL, payment_held_by = NULL, updated_at = NOW() WHERE id = $1',
+      [participant.id]
+    );
+    await refreshDrafts(client, participant.id);
+    await recordAudit({
+      client, actor: req.user, action: 'public_health.payment.released', entityType: 'public_health_participant', entityId: participant.id,
+      before: { reason: participant.payment_hold },
+    });
+  });
+  res.json(await loadParticipantRecord(pool, req.params.id, req.user));
+});
 
 // ===== Review (treasury) =====
 router.get('/review', requirePermission(PERMISSIONS.PUBLIC_HEALTH_REVIEW), async (_req, res) => {

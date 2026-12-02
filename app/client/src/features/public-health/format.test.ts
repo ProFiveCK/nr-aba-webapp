@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageFrom, attendedText, formatBsbInput, looksLikeCard, percentText, share } from './format';
+import { ageFrom, attendedText, formatBsbInput, looksLikeCard, payRunStatus, paysOf, percentText, share } from './format';
 
 describe('Fit for Duty display helpers', () => {
     it('describes attendance against what was held', () => {
@@ -30,5 +30,18 @@ describe('Fit for Duty display helpers', () => {
         expect(formatBsbInput('064000')).toBe('064-000');
         expect(formatBsbInput('06')).toBe('06');
         expect(formatBsbInput('064-0001234')).toBe('064-000');
+    });
+
+    it('pays the allowance when included, plus any repayment', () => {
+        expect(paysOf({ active: true, amount: '100.00', repayment: 0 })).toBe(100);
+        expect(paysOf({ active: false, amount: '100.00', repayment: 100 })).toBe(100);
+        expect(paysOf({ active: true, amount: 150, repayment: 100 })).toBe(250);
+    });
+
+    it('names where a pay run stands', () => {
+        expect(payRunStatus({ status: 'draft' }).label).toBe('Draft');
+        expect(payRunStatus({ status: 'submitted', review_stage: 'submitted' }).label).toBe('Awaiting review');
+        expect(payRunStatus({ status: 'submitted', review_stage: 'approved' }).label).toBe('Approved');
+        expect(payRunStatus({ status: 'submitted', review_stage: 'rejected' }).label).toBe('Rejected');
     });
 });

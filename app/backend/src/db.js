@@ -1435,6 +1435,27 @@ export async function initSchema() {
         ALTER COLUMN attendance_percent SET DEFAULT 100, ALTER COLUMN attendance_percent SET NOT NULL
     `);
 
+    // A payment hold leaves a participant out of pay runs until released.
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ADD COLUMN IF NOT EXISTS payment_hold TEXT,
+        ADD COLUMN IF NOT EXISTS payment_held_on DATE,
+        ADD COLUMN IF NOT EXISTS payment_held_by UUID REFERENCES reviewers(id) ON DELETE SET NULL
+    `);
+    // A pay run row keeps the hold it was decided on, the repayment of
+    // earlier returned payments it carries, and whether its own payment came
+    // back from the bank and in which later run it was repaid.
+    await client.query(`
+      ALTER TABLE public_health_period_entries
+        ADD COLUMN IF NOT EXISTS hold_reason TEXT,
+        ADD COLUMN IF NOT EXISTS repayment NUMERIC(18,2) NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS returned_on DATE,
+        ADD COLUMN IF NOT EXISTS returned_reason TEXT,
+        ADD COLUMN IF NOT EXISTS returned_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS repaid_in UUID REFERENCES public_health_pay_periods(id) ON DELETE SET NULL
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_ph_entries_participant ON public_health_period_entries(participant_id)');
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id BIGSERIAL PRIMARY KEY,

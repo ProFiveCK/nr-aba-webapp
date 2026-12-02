@@ -14,9 +14,10 @@ import { PayPeriods } from './PublicHealth/PayPeriods';
 import { SettingsPanel } from './PublicHealth/Settings';
 import { Review } from './PublicHealth/Review';
 import { Logins } from './PublicHealth/Logins';
+import { Help } from './PublicHealth/Help';
 import './PublicHealth/wellness.css';
 
-type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review' | 'logins';
+type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review' | 'logins' | 'help';
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
@@ -31,6 +32,7 @@ type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress'
  * sees everything but settings and changes nothing. The logins administrator
  * (logins) keeps the programme's own logins.
  * Screening verifiers (verify) see participants and record their screening.
+ * Everyone with a tab also has Help, showing what their access covers.
  */
 export function PublicHealthApp() {
   const { user } = useAuth();
@@ -49,10 +51,11 @@ export function PublicHealthApp() {
     { id: 'review', label: 'Review', show: isReviewer },
     { id: 'logins', label: 'Logins', show: canManageLogins },
   ];
-  const visible = tabs.filter((tab) => tab.show);
+  const working = tabs.filter((tab) => tab.show);
+  const visible = working.length ? [...working, { id: 'help' as const, label: 'Help', show: true }] : working;
   useAppSections(visible.map((tab) => ({ to: `/fit-for-duty/${tab.id}`, label: tab.label })));
 
-  const fallback = visible[0]?.id;
+  const fallback = working[0]?.id;
   if (!fallback) {
     return (
       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
@@ -80,6 +83,7 @@ export function PublicHealthApp() {
         {has('settings') && <Route path="settings" element={<SettingsPanel />} />}
         {has('review') && <Route path="review" element={<Review />} />}
         {has('logins') && <Route path="logins" element={<Logins />} />}
+        {has('help') && <Route path="help" element={<Help />} />}
         <Route path="*" element={<Navigate to={`/fit-for-duty/${fallback}`} replace />} />
       </Routes>
     </div>

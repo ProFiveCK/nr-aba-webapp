@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api';
 import { useAuth } from '../../contexts/useAuth';
-import { useFitForDutyAccess } from '../../features/public-health/format';
+import { LEVELS, money, payRunStatus as runStatus, paysOf, useFitForDutyAccess } from '../../features/public-health/format';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
@@ -10,8 +10,12 @@ import { buildAbaFile } from '../../lib/generator-utils';
 import { formatBatchCode, toBase64 } from '../../lib/utils';
 import { HEADER_PRESETS } from '../../lib/constants';
 import { printReport } from '../../lib/print';
+import { formatDate } from '../../lib/date';
+import { ReasonDialog } from './fields';
 import type { HeaderData } from '../Generator/types';
-import type { PublicHealthPayPeriod, PublicHealthPeriodEntry, PublicHealthSettings } from '../../features/public-health/types';
+import type {
+  PublicHealthPayChange, PublicHealthPayPeriod, PublicHealthPeriodEntry, PublicHealthProjection, PublicHealthSettings,
+} from '../../features/public-health/types';
 
 function toDDMMYY(dateStr: string): string {
   const [y, m, d] = dateStr.split('-');
@@ -25,8 +29,6 @@ function esc(value: string | null | undefined): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
-
-const LEVELS = ['LV0', 'LV1', 'LV2', 'LV3'];
 
 /** Pay runs. Officers prepare them; view-only managers see them, without bank details. */
 export function PayPeriods() {
@@ -49,6 +51,7 @@ export function PayPeriods() {
   const [checkedDraftIds, setCheckedDraftIds] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [paidDate, setPaidDate] = useState('');
+  const [returning, setReturning] = useState<PublicHealthPeriodEntry | null>(null);
 
   const loadPeriods = async () => {
     setLoading(true);
@@ -143,7 +146,7 @@ export function PayPeriods() {
 
   const generateAba = async () => {
     if (!selected) return;
-    const active = entries.filter((e) => e.active && Number(e.amount) > 0);
+    const active = entries.filter((e) => paysOf(e) > 0);
     if (!active.length) {
       addToast('No active participants to include in the payment.', 'error');
       return;
@@ -177,7 +180,7 @@ export function PayPeriods() {
       const transactions = active.map((e) => ({
         bsb: e.bank_bsb || '',
         account: e.bank_account || '',
-        amount: Number(e.amount),
+        amount: paysOf(e),
         accountTitle: e.full_name,
         lodgementRef: e.full_name.slice(0, 18),
         txnCode: '53',
@@ -203,6 +206,25 @@ export function PayPeriods() {
       addToast((err as Error)?.message || 'Failed to generate ABA.', 'error');
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const recordReturned = async (entry: PublicHealthPeriodEntry, reason: string) => {
+    if (!selected) return;
+    await apiClient.put(`/public-health/pay-periods/${selected.id}/returned/${entry.participant_id}`, { reason });
+    setReturning(null);
+    addToast('Recorded. It is repaid in the next pay run.', 'success');
+    await openPeriod(selected);
+  };
+
+  const undoReturned = async (entry: PublicHealthPeriodEntry) => {
+    if (!selected) return;
+    if (!(await confirm({ title: 'Undo returned payment?', message: `${entry.full_name}: ${entry.returned_reason}`, confirmLabel: 'Undo' }))) return;
+    try {
+      await apiClient.delete(`/public-health/pay-periods/${selected.id}/returned/${entry.participant_id}`);
+      await openPeriod(selected);
+    } catch (err) {
+      addToast((err as Error)?.message || 'That did not work. Try again.', 'error');
     }
   };
 
@@ -262,33 +284,30 @@ export function PayPeriods() {
   };
 
   if (selected) {
-    const activeEntries = entries.filter((e) => e.active && Number(e.amount) > 0);
+    const activeEntries = entries.filter((e) => paysOf(e) > 0);
     const activeCount = activeEntries.length;
     const unpayable = activeEntries.filter((e) => e.bank_ready === false);
     const unpriced = LEVELS.filter((lvl) => lvl !== 'LV0' && entries.some((e) => e.active && e.level === lvl && Number(e.amount) <= 0));
     const away = entries.filter((e) => e.no_attendance && e.level !== 'LV0');
     const isDraft = selected.status === 'draft';
+    const approved = !isDraft && selected.review_stage === 'approved';
     const status = runStatus(selected);
-    const total = activeEntries.reduce((sum, e) => sum + Number(e.amount), 0);
+    const total = activeEntries.reduce((sum, e) => sum + paysOf(e), 0);
+    const changes = selected.changes ?? [];
 
-    const byLevel: Record<string, { count: number; amount: number }> = {};
-    for (const lvl of LEVELS) byLevel[lvl] = { count: 0, amount: 0 };
-    const byVillage: Record<string, { count: number; amount: number }> = {};
-    for (const e of activeEntries) {
-      byLevel[e.level] = byLevel[e.level] || { count: 0, amount: 0 };
-      byLevel[e.level].count += 1;
-      byLevel[e.level].amount += Number(e.amount);
-      const v = (e.village || '').trim() || 'Unassigned';
-      byVillage[v] = byVillage[v] || { count: 0, amount: 0 };
-      byVillage[v].count += 1;
-      byVillage[v].amount += Number(e.amount);
-    }
-    const villageRows = Object.entries(byVillage).sort((a, b) => b[1].amount - a[1].amount);
+    const byLevel = totalsBy(activeEntries, (e) => e.level, LEVELS);
+    const byDepartment = totalsBy(activeEntries, (e) => e.department_label || 'No department');
+    const byVillage = totalsBy(activeEntries, (e) => (e.village || '').trim() || 'Unassigned');
 
     const handlePrintSummary = () => {
-      const levelRows = LEVELS.map((lvl) => `<tr><td>${lvl}</td><td class="right">${byLevel[lvl].count}</td><td class="right">$${byLevel[lvl].amount.toFixed(2)}</td></tr>`).join('');
-      const villageRowsHtml = villageRows.map(([v, d]) => `<tr><td>${esc(v)}</td><td class="right">${d.count}</td><td class="right">$${d.amount.toFixed(2)}</td></tr>`).join('');
-      const body = `<h1>Pay Run Summary — ${selected.paid_date}</h1><div class="meta">${activeCount} participants · $${total.toFixed(2)} total</div><div class="totals"><h2>By Level</h2><table><thead><tr><th>Level</th><th class="right">Count</th><th class="right">Amount</th></tr></thead><tbody>${levelRows}</tbody></table><h2>By Village</h2><table><thead><tr><th>Village</th><th class="right">Count</th><th class="right">Amount</th></tr></thead><tbody>${villageRowsHtml}</tbody></table></div>`;
+      const table = (heading: string, label: string, rows: Totals) => `<h2>${heading}</h2><table><thead><tr><th>${label}</th><th class="right">Count</th><th class="right">Amount</th></tr></thead><tbody>${
+        rows.map(([key, d]) => `<tr><td>${esc(key)}</td><td class="right">${d.count}</td><td class="right">${money(d.amount)}</td></tr>`).join('')}</tbody></table>`;
+      const changeRows = changes.map((c) => `<tr><td>${esc(c.full_name)} ${esc(c.participant_code)}</td><td>${esc(paidText(c.before_level, c.before_amount))}</td><td>${esc(paidText(c.after_level, c.after_amount))}</td></tr>`).join('');
+      const changesHtml = selected.previous
+        ? `<h2>Changes since ${esc(formatDate(selected.previous.paid_date))}</h2>${changes.length ? `<table><thead><tr><th>Participant</th><th>Last run</th><th>This run</th></tr></thead><tbody>${changeRows}</tbody></table>` : '<p>None.</p>'}`
+        : '';
+      const body = `<h1>Pay Run Summary — ${formatDate(selected.paid_date)}</h1><div class="meta">${activeCount} participants · ${money(total)} total</div><div class="totals">${
+        table('By Level', 'Level', byLevel)}${table('By Department', 'Department', byDepartment)}${table('By Village', 'Village', byVillage)}${changesHtml}</div>`;
       printReport('Pay Run Summary', body);
     };
 
@@ -299,7 +318,7 @@ export function PayPeriods() {
             <div>
               <h2 className="wellness-section-title">Pay run · {selected.paid_date}</h2>
               <p className="wellness-section-subtitle">
-                {activeCount} active · ${total.toFixed(2)} total · <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${status.className}`}>{status.label}</span>
+                {activeCount} paid · {money(total)} total · <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${status.className}`}>{status.label}</span>
                 {!isDraft && selected.batch_code && <> · {formatBatchCode(selected.batch_code)}</>}
               </p>
             </div>
@@ -345,49 +364,19 @@ export function PayPeriods() {
 
         <section className="app-panel p-6">
           <h2 className="text-lg font-semibold text-gray-900">Summary</h2>
-          <div className="mt-4 grid gap-6 lg:grid-cols-2">
-            <div>
-              <h3 className="text-sm font-semibold text-gray-700">By Level</h3>
-              <div className="mt-2 overflow-hidden rounded-lg border border-gray-200">
-                <table className="min-w-full text-sm">
-                  <thead className="bg-gray-50 text-xs uppercase text-gray-500">
-                    <tr><th className="px-3 py-2 text-left">Level</th><th className="px-3 py-2 text-right">Count</th><th className="px-3 py-2 text-right">Amount</th></tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {LEVELS.map((lvl) => (
-                      <tr key={lvl} className={byLevel[lvl].count === 0 ? 'text-gray-400' : ''}>
-                        <td className="px-3 py-2 font-medium">{lvl}</td>
-                        <td className="px-3 py-2 text-right">{byLevel[lvl].count}</td>
-                        <td className="px-3 py-2 text-right">${byLevel[lvl].amount.toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-gray-700">By Village</h3>
-              <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-gray-200">
-                <table className="min-w-full text-sm">
-                  <thead className="bg-gray-50 text-xs uppercase text-gray-500 sticky top-0">
-                    <tr><th className="px-3 py-2 text-left">Village</th><th className="px-3 py-2 text-right">Count</th><th className="px-3 py-2 text-right">Amount</th></tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {villageRows.length === 0 ? (
-                      <tr><td colSpan={3} className="px-3 py-2 text-center text-gray-400">No active participants</td></tr>
-                    ) : villageRows.map(([v, d]) => (
-                      <tr key={v}>
-                        <td className="px-3 py-2">{v}</td>
-                        <td className="px-3 py-2 text-right">{d.count}</td>
-                        <td className="px-3 py-2 text-right">${d.amount.toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          <div className="mt-4 grid gap-6 lg:grid-cols-3">
+            <SummaryTable title="By Level" label="Level" rows={byLevel} />
+            <SummaryTable title="By Department" label="Department" rows={byDepartment} />
+            <SummaryTable title="By Village" label="Village" rows={byVillage} />
           </div>
         </section>
+
+        {selected.previous && (
+          <section className="app-panel p-6">
+            <h2 className="text-lg font-semibold text-gray-900">Changes since {formatDate(selected.previous.paid_date)}</h2>
+            {!changes.length ? <p className="mt-3 text-sm text-gray-600">None.</p> : <ChangesTable changes={changes} />}
+          </section>
+        )}
 
         <section className="app-panel p-6">
           <h2 className="text-lg font-semibold text-gray-900">Allowance Schedule</h2>
@@ -406,19 +395,21 @@ export function PayPeriods() {
                       {isManager && <th className="px-3 py-2">Account</th>}
                       <th className="px-3 py-2">Level</th>
                       <th className="px-3 py-2 text-right">Amount</th>
+                      {approved && <th className="px-3 py-2"><span className="sr-only">Returned</span></th>}
                     </tr>
                   </thead>
                   <tbody>
                     {entries.map((e) => {
                       const isLv0 = e.level === 'LV0';
+                      const paid = paysOf(e) > 0;
                       return (
-                        <tr key={e.id} className={e.active ? '' : 'opacity-50'}>
+                        <tr key={e.id} className={paid ? '' : 'opacity-50'}>
                           <td className="px-3 py-2">
                             <input
                               type="checkbox"
                               checked={e.active}
                               onChange={() => toggleActive(e.id)}
-                              disabled={!isManager || !isDraft || isLv0 || deleting}
+                              disabled={!isManager || !isDraft || isLv0 || Boolean(e.hold_reason) || deleting}
                               title={isLv0 ? 'LV0 participants cannot be paid' : undefined}
                               className="h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-40"
                             />
@@ -426,6 +417,7 @@ export function PayPeriods() {
                           <td className="px-3 py-2">
                             <span className="font-medium text-gray-900">{e.full_name}</span>
                             <span className="ml-1.5 font-mono text-xs text-gray-500">{e.participant_code}</span>
+                            {e.hold_reason && <div className="text-xs font-semibold text-rose-700">Payment held: {e.hold_reason}</div>}
                             {e.no_attendance && <div className="text-xs font-semibold text-amber-700">No attendance (0 of {e.sessions_held})</div>}
                           </td>
                           <td className="px-3 py-2 text-gray-700">{e.village || '—'}</td>
@@ -439,7 +431,21 @@ export function PayPeriods() {
                             <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${levelClass(e.level)}`}>{e.level}</span>
                             {isLv0 && <span className="ml-1 text-xs text-gray-400">No payment</span>}
                           </td>
-                          <td className="px-3 py-2 text-right font-medium">{isLv0 ? '—' : `$${Number(e.amount).toFixed(2)}`}</td>
+                          <td className="px-3 py-2 text-right font-medium">
+                            {isLv0 ? '—' : money(e.amount)}
+                            {e.repayment > 0 && <div className="text-xs font-normal text-gray-600">+ {money(e.repayment)} repayment</div>}
+                          </td>
+                          {approved && (
+                            <td className="px-3 py-2 text-xs">
+                              {e.returned_on ? (
+                                <>
+                                  <div className="font-semibold text-rose-700">Returned: {e.returned_reason}</div>
+                                  <div className="text-gray-500">{e.repaid_on ? `Repaid ${formatDate(e.repaid_on)}` : 'To repay'}</div>
+                                  {isManager && <button onClick={() => void undoReturned(e)} className="font-semibold text-brand hover:underline">Undo</button>}
+                                </>
+                              ) : isManager && paid && <button onClick={() => setReturning(e)} className="wellness-row-action">Returned</button>}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -449,6 +455,11 @@ export function PayPeriods() {
             </div>
           )}
         </section>
+
+        {returning && (
+          <ReasonDialog title={`Returned: ${returning.full_name}`} onClose={() => setReturning(null)}
+            onSave={(reason) => recordReturned(returning, reason)} />
+        )}
       </div>
     );
   }
@@ -551,6 +562,8 @@ export function PayPeriods() {
         </div>
       </section>
 
+      <ProjectedCost />
+
       {createOpen && (
         <Modal title="New pay run" onClose={() => setCreateOpen(false)} closeDisabled={saving} size="sm">
             <div className="space-y-3">
@@ -569,12 +582,129 @@ export function PayPeriods() {
   );
 }
 
-/** Where a pay run stands: a draft, or the review of the ABA generated from it. */
-function runStatus(p: PublicHealthPayPeriod): { label: string; className: string } {
-  if (p.status === 'draft') return { label: 'Draft', className: 'bg-gray-100 text-gray-600' };
-  if (p.review_stage === 'approved') return { label: 'Approved', className: 'bg-emerald-50 text-emerald-700' };
-  if (p.review_stage === 'rejected') return { label: 'Rejected', className: 'bg-rose-50 text-rose-700' };
-  return { label: 'Awaiting review', className: 'bg-amber-50 text-amber-700' };
+type Totals = [string, { count: number; amount: number }][];
+
+/** Count and amount paid for each value of `key`, in `order` when given, else largest first. */
+function totalsBy(entries: PublicHealthPeriodEntry[], key: (e: PublicHealthPeriodEntry) => string, order?: string[]): Totals {
+  const totals = new Map<string, { count: number; amount: number }>((order ?? []).map((k) => [k, { count: 0, amount: 0 }]));
+  for (const e of entries) {
+    const row = totals.get(key(e)) ?? { count: 0, amount: 0 };
+    row.count += 1;
+    row.amount += paysOf(e);
+    totals.set(key(e), row);
+  }
+  const rows = [...totals.entries()];
+  return order ? rows : rows.sort((a, b) => b[1].amount - a[1].amount);
+}
+
+function SummaryTable({ title, label, rows }: { title: string; label: string; rows: Totals }) {
+  return (
+    <div>
+      <h3 className="text-sm font-semibold text-gray-700">{title}</h3>
+      <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-gray-200">
+        <table className="min-w-full text-sm">
+          <thead className="sticky top-0 bg-gray-50 text-xs uppercase text-gray-500">
+            <tr><th className="px-3 py-2 text-left">{label}</th><th className="px-3 py-2 text-right">Count</th><th className="px-3 py-2 text-right">Amount</th></tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {rows.length === 0 ? (
+              <tr><td colSpan={3} className="px-3 py-2 text-center text-gray-400">No one paid</td></tr>
+            ) : rows.map(([key, d]) => (
+              <tr key={key} className={d.count === 0 ? 'text-gray-400' : ''}>
+                <td className="px-3 py-2">{key}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{d.count}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(d.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** "LV2 $150.00", or "Not paid". */
+function paidText(level: string | null, amount: number) {
+  return amount > 0 ? `${level} ${money(amount)}` : 'Not paid';
+}
+
+function ChangesTable({ changes }: { changes: PublicHealthPayChange[] }) {
+  return (
+    <div className="data-table-wrap mt-3">
+      <div className="data-table-scroll max-h-[400px]">
+        <table className="data-table">
+          <thead>
+            <tr><th className="px-3 py-2">Participant</th><th className="px-3 py-2">Last run</th><th className="px-3 py-2">This run</th></tr>
+          </thead>
+          <tbody>
+            {changes.map((c) => (
+              <tr key={c.participant_id}>
+                <td className="px-3 py-2">
+                  <Link to={`/fit-for-duty/participants/${c.participant_id}`} className="font-medium text-gray-900 hover:text-brand hover:underline">{c.full_name}</Link>
+                  <span className="ml-1.5 font-mono text-xs text-gray-500">{c.participant_code}</span>
+                </td>
+                <td className="px-3 py-2 tabular-nums text-gray-700">{paidText(c.before_level, c.before_amount)}</td>
+                <td className="px-3 py-2 tabular-nums font-medium text-gray-900">{paidText(c.after_level, c.after_amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** Allowance cost each fortnight and to the end of the financial year, at today's level mix and at the expected number. */
+function ProjectedCost() {
+  const [projection, setProjection] = useState<PublicHealthProjection | null>(null);
+  useEffect(() => {
+    apiClient.get<PublicHealthProjection>('/public-health/projection').then(setProjection).catch(() => setProjection(null));
+  }, []);
+  if (!projection) return null;
+  const now = projection.levels.reduce((sum, l) => sum + l.participants * l.allowance, 0);
+  const atTarget = projection.levels.reduce((sum, l) => sum + l.at_target * l.allowance, 0);
+  const runs = projection.pay_dates_left;
+  return (
+    <section className="app-panel p-6">
+      <h2 className="text-lg font-semibold text-gray-900">Projected cost</h2>
+      <div className="data-table-wrap mt-4">
+        <div className="data-table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th className="px-3 py-2">Level</th>
+                <th className="px-3 py-2 text-right">Allowance</th>
+                <th className="px-3 py-2 text-right">Participants now</th>
+                <th className="px-3 py-2 text-right">At {projection.target}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {projection.levels.map((l) => (
+                <tr key={l.code}>
+                  <td className="px-3 py-2 font-medium">{l.code}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{money(l.allowance)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{l.participants}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{l.at_target}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot className="font-semibold text-gray-900">
+              <tr className="border-t border-gray-200">
+                <td className="px-3 py-2" colSpan={2}>Each fortnight</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(now)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(atTarget)}</td>
+              </tr>
+              <tr>
+                <td className="px-3 py-2" colSpan={2}>To {formatDate(projection.year_end)} ({runs} pay run{runs === 1 ? '' : 's'})</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(now * runs)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(atTarget * runs)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 function levelClass(level?: string) {

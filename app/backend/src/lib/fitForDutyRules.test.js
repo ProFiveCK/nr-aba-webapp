@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
   addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, duplicatesOf, levelProgress, nameKey, newCardCode, nextLevel,
-  paidByDefault, phaseRule, pointsNeeded, possibleDuplicates,
+  entryPays, financialYearEnd, paidByDefault, payDatesLeft, phaseRule, pointsNeeded, possibleDuplicates, scaleCounts,
   payWindow, phaseMet, readCardCode, readyLevel, registrationMissing, screeningStatus, tally, verificationMissing,
 } from './fitForDutyRules.js';
 
@@ -236,6 +236,31 @@ describe('pay', () => {
     assert.equal(paidByDefault('LV1', { held: 4, attended: 0 }), false);
     assert.equal(paidByDefault('LV1', { held: 0, attended: 0 }), true, 'no sessions held, nobody is left out');
     assert.equal(paidByDefault('LV0', { held: 4, attended: 4 }), false);
+    assert.equal(paidByDefault('LV1', { held: 4, attended: 4 }, 'Under review'), false, 'a held payment is left out');
+  });
+
+  test('a row pays its allowance when included, plus any repayment', () => {
+    assert.equal(entryPays({ active: true, amount: '100.00', repayment: '0' }), 100);
+    assert.equal(entryPays({ active: false, amount: '100.00', repayment: '100.00' }), 100);
+    assert.equal(entryPays({ active: true, amount: '150.00', repayment: '100.00' }), 250);
+  });
+
+  test('pay dates left run a fortnight apart, in step with the latest run, to 30 June', () => {
+    assert.equal(financialYearEnd('2026-12-02'), '2027-06-30');
+    assert.equal(financialYearEnd('2027-06-30'), '2027-06-30');
+    assert.equal(financialYearEnd('2027-07-01'), '2028-06-30');
+    const left = payDatesLeft('2026-11-20', '2026-12-02');
+    assert.deepEqual(left.slice(0, 2), ['2026-12-04', '2026-12-18']);
+    assert.equal(left.at(-1), '2027-06-18');
+    assert.equal(left.length, 15);
+    assert.deepEqual(payDatesLeft('2027-01-15', '2026-12-02').slice(0, 1), ['2026-12-04'], 'a later draft still counts the dates before it');
+    assert.equal(payDatesLeft(null, '2027-06-30').length, 1);
+  });
+
+  test('a level mix scales to the target and still adds up to it', () => {
+    assert.deepEqual(scaleCounts([10, 20, 10, 0], 640), [160, 320, 160, 0]);
+    assert.deepEqual(scaleCounts([1, 1, 1], 640), [214, 213, 213]);
+    assert.deepEqual(scaleCounts([0, 0], 640), [0, 0]);
   });
 
   test('bank details are complete only when an ABA line could be built from them', () => {

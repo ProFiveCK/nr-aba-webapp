@@ -424,9 +424,8 @@ export async function decideRequest(pool,{user,actor,id,data}) {
     const issue=await bindingIssue(client,request,stage);if(issue)fail(issue,403);
     if(data.decision==='approved'&&data.certification_confirmed!==undefined&&data.certification_confirmed!==true)fail('Certify that you have verified the application before approving.',400);
     if(data.decision==='approved'&&(isSimpleApproval(request)||isStandardLwop(request))&&data.certification_confirmed!==true)fail('Confirm the application details before approving.',400);
-    // Short notice is not a bar to applying, but whoever approves must knowingly waive it.
+    // Short notice is a warning only; the decision records it.
     const shortNotice=request.application_snapshot?.evaluation?.short_notice||null;
-    if(data.decision==='approved'&&shortNotice&&data.notice_waived!==true)fail(`This application is short of the ${shortNotice.required_days}-day notice period. Confirm that you waive the notice requirement to approve it.`,400);
     if(!isSimpleApproval(request)&&data.verify_evidence!==undefined&&data.verify_evidence!==false){
       if(data.verify_evidence!==true||data.decision!=='approved'||data.certification_confirmed!==true||!data.verification_comment)fail('Confirm certification and evidence verification together with approval.',400);
       // Another HR officer may have verified while this application was open.
@@ -460,7 +459,7 @@ export async function decideRequest(pool,{user,actor,id,data}) {
     }else if(stage.ordinal===stages.length-1) {
       await finalizeApprovedRequest(pool,client,request,employee,actor,{note,currentEvaluation,discretionConfirmed:data.discretion_confirmed===true});
     }else await client.query('UPDATE hr_gov_requests SET stage_index=stage_index+1 WHERE id=$1',[id]);
-    await audit(client,actor,'hr.gov.stage.decided',id,{stage_id:stage.id,binding_id:stage.binding.id,level:stage.level,decision:data.decision,...(data.certification_confirmed===true?{certification_confirmed:true}:{}),...(data.decision==='approved'&&shortNotice?{notice_waived:true,notice:shortNotice}:{}),...(data.verify_evidence===true?{evidence_review_requested:true}:{})});
+    await audit(client,actor,'hr.gov.stage.decided',id,{stage_id:stage.id,binding_id:stage.binding.id,level:stage.level,decision:data.decision,...(data.certification_confirmed===true?{certification_confirmed:true}:{}),...(data.decision==='approved'&&shortNotice?{short_notice:shortNotice}:{}),...(data.verify_evidence===true?{evidence_review_requested:true}:{})});
     const status=(await getRequest(client,id)).status;
     await queueLeaveDecision(client,{requestId:id,eventKey:data.event_key,actorId:actor.id,stage,decision:data.decision,status});
     await queueCurrentLeaveApprover(client,id);

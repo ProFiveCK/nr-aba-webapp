@@ -16,7 +16,7 @@ export function ProgrammeDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const { addToast } = useToast();
-  const { isManager } = useFitForDutyAccess();
+  const { isManager, canTakeAttendance } = useFitForDutyAccess();
   const [programme, setProgramme] = useState<PublicHealthProgramme | null>(null);
   const [sessions, setSessions] = useState<PublicHealthSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -71,8 +71,8 @@ export function ProgrammeDetail() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {programme.active && <button onClick={() => open(todayIsoDate(), true)} className="toolbar-button wellness-primary"><ScanLine size={16} aria-hidden="true" />Scan cards today</button>}
-            {programme.active && <button onClick={() => setPastSession(true)} className="toolbar-button">Record a past session</button>}
+            {canTakeAttendance && programme.active && <button onClick={() => open(todayIsoDate(), true)} className="toolbar-button wellness-primary"><ScanLine size={16} aria-hidden="true" />Scan cards today</button>}
+            {canTakeAttendance && programme.active && <button onClick={() => setPastSession(true)} className="toolbar-button">Record a past session</button>}
             {isManager && <button onClick={() => setEditing(true)} className="toolbar-button">Edit</button>}
           </div>
         </div>
@@ -89,11 +89,18 @@ export function ProgrammeDetail() {
           <ul className="mt-3 divide-y divide-gray-100 rounded-xl border border-gray-200">
             {sessions.map((s) => (
               <li key={s.id}>
-                <Link to={`/fit-for-duty/sessions/${s.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-[#f5f8fc]">
-                  <span className="w-28 font-medium tabular-nums text-gray-900">{formatDate(s.held_on)}</span>
-                  <span className={`text-sm tabular-nums ${s.attended ? 'text-gray-700' : 'text-gray-400'}`}>{s.attended} attended</span>
-                  <ChevronRight size={18} className="ml-auto text-gray-400" aria-hidden="true" />
-                </Link>
+                {canTakeAttendance ? (
+                  <Link to={`/fit-for-duty/sessions/${s.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-[#f5f8fc]">
+                    <span className="w-28 font-medium tabular-nums text-gray-900">{formatDate(s.held_on)}</span>
+                    <span className={`text-sm tabular-nums ${s.attended ? 'text-gray-700' : 'text-gray-400'}`}>{s.attended} attended</span>
+                    <ChevronRight size={18} className="ml-auto text-gray-400" aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <div className="flex items-center gap-3 px-4 py-3">
+                    <span className="w-28 font-medium tabular-nums text-gray-900">{formatDate(s.held_on)}</span>
+                    <span className={`text-sm tabular-nums ${s.attended ? 'text-gray-700' : 'text-gray-400'}`}>{s.attended} attended</span>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

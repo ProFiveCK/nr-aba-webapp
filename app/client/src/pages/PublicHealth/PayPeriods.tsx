@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api';
 import { useAuth } from '../../contexts/useAuth';
+import { useFitForDutyAccess } from '../../features/public-health/format';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
@@ -27,8 +28,10 @@ function esc(value: string | null | undefined): string {
 
 const LEVELS = ['LV0', 'LV1', 'LV2', 'LV3'];
 
+/** Pay runs. Officers prepare them; view-only managers see them, without bank details. */
 export function PayPeriods() {
   const { user } = useAuth();
+  const { isManager } = useFitForDutyAccess();
   const { addToast } = useToast();
   const { confirm } = useConfirm();
   const [periods, setPeriods] = useState<PublicHealthPayPeriod[]>([]);
@@ -222,7 +225,7 @@ export function PayPeriods() {
     }
   };
 
-  const deletable = periods.filter((period) => period.can_delete === true);
+  const deletable = isManager ? periods.filter((period) => period.can_delete === true) : [];
   const checkedDrafts = deletable.filter((period) => checkedDraftIds.includes(period.id));
   const allDraftsChecked = deletable.length > 0 && checkedDrafts.length === deletable.length;
 
@@ -302,16 +305,18 @@ export function PayPeriods() {
             </div>
             <div className="flex flex-wrap gap-2">
               <button onClick={() => setSelected(null)} disabled={deleting} className="toolbar-button">Back</button>
-              {selected.can_delete && (
+              {isManager && selected.can_delete && (
                 <button onClick={() => void deleteDrafts([selected])} className="toolbar-button text-rose-700"
                   disabled={deleting || detailLoading || generating || refreshing || saving}>Delete draft</button>
               )}
-              <button onClick={saveEntries} disabled={!isDraft || !dirty || saving || deleting} className="toolbar-button">Save changes</button>
-              {isDraft && <button onClick={refreshAmounts} disabled={refreshing || deleting} className="toolbar-button">{refreshing ? 'Updating…' : 'Update amounts'}</button>}
+              {isManager && <button onClick={saveEntries} disabled={!isDraft || !dirty || saving || deleting} className="toolbar-button">Save changes</button>}
+              {isManager && isDraft && <button onClick={refreshAmounts} disabled={refreshing || deleting} className="toolbar-button">{refreshing ? 'Updating…' : 'Update amounts'}</button>}
               <button onClick={handlePrintSummary} className="toolbar-button">Print Summary</button>
-              <button onClick={generateAba} disabled={!isDraft || generating || deleting} className="toolbar-button wellness-primary">
-                {generating ? 'Generating…' : 'Generate ABA'}
-              </button>
+              {isManager && (
+                <button onClick={generateAba} disabled={!isDraft || generating || deleting} className="toolbar-button wellness-primary">
+                  {generating ? 'Generating…' : 'Generate ABA'}
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -319,10 +324,10 @@ export function PayPeriods() {
         {!isDraft && selected.review_stage === 'rejected' && (
           <div role="alert" className="flex flex-col gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 sm:flex-row sm:items-center sm:justify-between">
             <p><span className="font-semibold">ABA rejected</span>{selected.review_comments ? `: ${selected.review_comments}` : ''}</p>
-            <button onClick={reopen} disabled={reopening} className="toolbar-button shrink-0">{reopening ? 'Reopening…' : 'Reopen'}</button>
+            {isManager && <button onClick={reopen} disabled={reopening} className="toolbar-button shrink-0">{reopening ? 'Reopening…' : 'Reopen'}</button>}
           </div>
         )}
-        {isDraft && unpriced.length > 0 && (
+        {isManager && isDraft && unpriced.length > 0 && (
           <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <span className="font-semibold">No allowance set for {unpriced.join(', ')}.</span> Set it in <Link to="/fit-for-duty/settings" className="font-semibold underline">Settings</Link>, then update amounts.
           </div>
@@ -386,7 +391,7 @@ export function PayPeriods() {
 
         <section className="app-panel p-6">
           <h2 className="text-lg font-semibold text-gray-900">Allowance Schedule</h2>
-          <p className="text-sm text-gray-500">Tick a participant to include them this pay run. Level is set on the Participants page.</p>
+          {isManager && <p className="text-sm text-gray-500">Tick a participant to include them this pay run. Level is set on the Participants page.</p>}
           {detailLoading ? (
             <LoadingState label="Loading schedule…" />
           ) : (
@@ -398,7 +403,7 @@ export function PayPeriods() {
                       <th className="px-3 py-2">Include</th>
                       <th className="px-3 py-2">Participant</th>
                       <th className="px-3 py-2">Village</th>
-                      <th className="px-3 py-2">Account</th>
+                      {isManager && <th className="px-3 py-2">Account</th>}
                       <th className="px-3 py-2">Level</th>
                       <th className="px-3 py-2 text-right">Amount</th>
                     </tr>
@@ -413,7 +418,7 @@ export function PayPeriods() {
                               type="checkbox"
                               checked={e.active}
                               onChange={() => toggleActive(e.id)}
-                              disabled={!isDraft || isLv0 || deleting}
+                              disabled={!isManager || !isDraft || isLv0 || deleting}
                               title={isLv0 ? 'LV0 participants cannot be paid' : undefined}
                               className="h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-40"
                             />
@@ -424,10 +429,12 @@ export function PayPeriods() {
                             {e.no_attendance && <div className="text-xs font-semibold text-amber-700">No attendance (0 of {e.sessions_held})</div>}
                           </td>
                           <td className="px-3 py-2 text-gray-700">{e.village || '—'}</td>
-                          <td className="px-3 py-2 font-mono">
-                            {e.bank_bsb} {e.bank_account}
-                            {e.bank_ready === false && <div className="font-sans text-xs font-semibold text-rose-700">Bank details incomplete</div>}
-                          </td>
+                          {isManager && (
+                            <td className="px-3 py-2 font-mono">
+                              {e.bank_bsb} {e.bank_account}
+                              {e.bank_ready === false && <div className="font-sans text-xs font-semibold text-rose-700">Bank details incomplete</div>}
+                            </td>
+                          )}
                           <td className="px-3 py-2">
                             <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${levelClass(e.level)}`}>{e.level}</span>
                             {isLv0 && <span className="ml-1 text-xs text-gray-400">No payment</span>}
@@ -454,7 +461,7 @@ export function PayPeriods() {
               <h2 className="wellness-section-title">Pay runs</h2>
               <p className="wellness-section-subtitle">Prepare a dated allowance schedule and send its ABA file for review.</p>
             </div>
-          <button onClick={() => setCreateOpen(true)} className="toolbar-button wellness-primary self-start">New pay run</button>
+          {isManager && <button onClick={() => setCreateOpen(true)} className="toolbar-button wellness-primary self-start">New pay run</button>}
         </div>
         {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
         {!loading && !error && (
@@ -500,7 +507,7 @@ export function PayPeriods() {
                   periods.map((p) => (
                     <tr key={p.id}>
                       <td className="px-3 py-2">
-                        {p.can_delete && <input type="checkbox" aria-label={`Select draft for ${p.paid_date}`}
+                        {isManager && p.can_delete && <input type="checkbox" aria-label={`Select draft for ${p.paid_date}`}
                           checked={checkedDraftIds.includes(p.id)} disabled={deleting}
                           onChange={(e) => checkDraft(p.id, e.target.checked)} />}
                       </td>
@@ -529,14 +536,14 @@ export function PayPeriods() {
                 <span className={`rounded-full px-2 py-1 text-xs font-semibold ${runStatus(p).className}`}>{runStatus(p).label}</span>
               </div>
               <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3">
-                {p.can_delete && (
+                {isManager && p.can_delete && (
                   <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
                     <input type="checkbox" checked={checkedDraftIds.includes(p.id)} disabled={deleting}
                       aria-label={`Select draft for ${p.paid_date}`} onChange={(e) => checkDraft(p.id, e.target.checked)} />
                     Select draft
                   </label>
                 )}
-                {!p.can_delete && <span className="text-sm text-gray-600">{p.active_count ?? 0} of {p.entry_count ?? 0} included</span>}
+                {!(isManager && p.can_delete) && <span className="text-sm text-gray-600">{p.active_count ?? 0} of {p.entry_count ?? 0} included</span>}
                 <button onClick={() => openPeriod(p)} disabled={deleting} className="wellness-row-action">Open run</button>
               </div>
             </article>

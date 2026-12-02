@@ -351,3 +351,16 @@ export interface PublicHealthOwnRecord extends Pick<PublicHealthParticipant,
   attendance: Pick<PublicHealthAttendanceMark, 'held_on' | 'programme' | 'points'>[];
   level_history: Pick<PublicHealthLevelChange, 'id' | 'level' | 'effective_from' | 'effective_to'>[];
 }
+
+/** A staff login that holds Fit for Duty access and nothing else. */
+export interface PublicHealthLogin {
+  id: string;
+  email: string;
+  display_name: string | null;
+  status: 'active' | 'inactive';
+  must_change_password: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  /** Fit for Duty ticks beyond opening the app. */
+  capabilities: string[];
+}

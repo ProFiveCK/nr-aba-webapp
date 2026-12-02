@@ -10,6 +10,7 @@
 import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
+import { isOfficer, seesBankDetails } from './publicHealthAccess.js';
 import {
   addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, excusedOn, levelProgress, participantCode, phaseRule, readyLevel,
   registrationMissing, screeningStatus, tally, verificationMissing,
@@ -17,8 +18,6 @@ import {
 
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
 
-/** Officers see bank details and act on levels and pay; attendance staff do not. */
-export const canManage = (user) => user?.permissions?.[PERMISSIONS.PUBLIC_HEALTH_MANAGE] === true;
 
 /** The programme-wide settings: one row, read by the pay runs, the ABA upload and the level rule. */
 export async function loadProgrammeSettings(db = pool) {
@@ -173,7 +172,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     loadScreeningItems(db),
     checkedItems(db, participantId),
   ]);
-  const manager = canManage(user);
+  const withBank = seesBankDetails(user);
 
   return rows.map((row) => {
     const { bank_account_enc, today: _today, card_code, ...rest } = row;
@@ -210,7 +209,7 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       // Since joining, or since their level began when that is recorded earlier.
       overall: tally(sessions, mine, [row.enrolled_on, row.level_since, today].filter(Boolean).sort()[0], today, away),
     };
-    if (manager) summary.bank_account = bankAccount;
+    if (withBank) summary.bank_account = bankAccount;
     else {
       for (const key of ['bank_bsb', 'bank_account_name', 'email', 'portal', 'portal_last_login_at']) delete summary[key];
     }
@@ -280,7 +279,7 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
     phase_missed: missed.map(({ id, held_on, programme }) => ({ session_id: id, held_on, programme })),
     screening_checks: screening.rows,
     // A medical exemption's reason is for officers: others see only the days.
-    absences: canManage(user) ? absences.rows : absences.rows.map(({ reason: _reason, ...rest }) => rest),
+    absences: isOfficer(user) ? absences.rows : absences.rows.map(({ reason: _reason, ...rest }) => rest),
   };
 }
 

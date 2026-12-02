@@ -11,13 +11,24 @@ import type { AttendanceTally, PublicHealthParticipant, PublicHealthPhase, Publi
 
 export const LEVELS: PublicHealthTierCode[] = ['LV0', 'LV1', 'LV2', 'LV3'];
 
-/** Who may do what; the server enforces the same split. */
+/** Who may do what; the server enforces the same split (services/publicHealthAccess.js). */
 export function useFitForDutyAccess() {
   const { user } = useAuth();
-  const isManager = user?.permissions?.public_health_manage === true;
-  const isStaff = user?.permissions?.public_health_assess === true;
-  const canVerify = user?.permissions?.public_health_verify === true;
-  return { isManager, canTakeAttendance: isManager || isStaff, canVerify };
+  const holds = (key: string) => user?.permissions?.[key] === true;
+  const isManager = holds('public_health_manage');
+  const isViewer = holds('public_health_view');
+  return {
+    isManager,
+    canTakeAttendance: isManager || holds('public_health_assess'),
+    /** Register and update participants; also sees bank details, which they enter. */
+    canRegister: isManager || holds('public_health_register'),
+    canVerify: holds('public_health_verify'),
+    /** Sees allowances and pay runs. */
+    seesPay: isManager || isViewer,
+    /** Sees the dashboard, programmes and progress. */
+    seesProgramme: isManager || isViewer || holds('public_health_assess'),
+    canManageLogins: holds('public_health_logins'),
+  };
 }
 
 /** Why an inactive participant is inactive; null when they are active. */

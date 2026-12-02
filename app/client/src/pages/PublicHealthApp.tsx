@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '../contexts/useAuth';
+import { useFitForDutyAccess } from '../features/public-health/format';
 import { useAppSections } from '../components/appChrome';
 import { Participants } from './PublicHealth/Participants';
 import { Dashboard } from './PublicHealth/Dashboard';
@@ -12,9 +13,10 @@ import { SessionRegister } from './PublicHealth/SessionRegister';
 import { PayPeriods } from './PublicHealth/PayPeriods';
 import { SettingsPanel } from './PublicHealth/Settings';
 import { Review } from './PublicHealth/Review';
+import { Logins } from './PublicHealth/Logins';
 import './PublicHealth/wellness.css';
 
-type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review';
+type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review' | 'logins';
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
@@ -25,26 +27,27 @@ type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress'
  * The officer (manage) runs everything. Attendance staff (assess) see
  * participants, programmes and progress, scan cards and keep session
  * registers, but not bank details, level changes, pay runs or settings.
+ * Data entry (register) registers and updates participants. View only (view)
+ * sees everything but settings and changes nothing. The logins administrator
+ * (logins) keeps the programme's own logins.
  * Screening verifiers (verify) see participants and record their screening.
  */
 export function PublicHealthApp() {
   const { user } = useAuth();
   // The server checks these capabilities, not the role.
-  const isManager = user?.permissions?.public_health_manage === true;
-  const isStaff = user?.permissions?.public_health_assess === true;
+  const { isManager, canTakeAttendance, canRegister, canVerify, seesPay, seesProgramme, canManageLogins } = useFitForDutyAccess();
   const isReviewer = user?.permissions?.public_health_review === true;
-  const isVerifier = user?.permissions?.public_health_verify === true;
-  const attendance = isManager || isStaff;
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
-    { id: 'participants', label: 'Participants', show: attendance || isVerifier },
-    { id: 'dashboard', label: 'Dashboard', show: attendance },
-    { id: 'programmes', label: 'Programmes', show: attendance },
-    { id: 'check-in', label: 'Check-in', show: attendance },
-    { id: 'progress', label: 'Progress', show: attendance },
-    { id: 'periods', label: 'Pay runs', show: isManager },
+    { id: 'participants', label: 'Participants', show: seesProgramme || canRegister || canVerify },
+    { id: 'dashboard', label: 'Dashboard', show: seesProgramme },
+    { id: 'programmes', label: 'Programmes', show: seesProgramme },
+    { id: 'check-in', label: 'Check-in', show: canTakeAttendance },
+    { id: 'progress', label: 'Progress', show: seesProgramme },
+    { id: 'periods', label: 'Pay runs', show: seesPay },
     { id: 'settings', label: 'Settings', show: isManager },
     { id: 'review', label: 'Review', show: isReviewer },
+    { id: 'logins', label: 'Logins', show: canManageLogins },
   ];
   const visible = tabs.filter((tab) => tab.show);
   useAppSections(visible.map((tab) => ({ to: `/fit-for-duty/${tab.id}`, label: tab.label })));
@@ -76,6 +79,7 @@ export function PublicHealthApp() {
         {has('periods') && <Route path="periods" element={<PayPeriods />} />}
         {has('settings') && <Route path="settings" element={<SettingsPanel />} />}
         {has('review') && <Route path="review" element={<Review />} />}
+        {has('logins') && <Route path="logins" element={<Logins />} />}
         <Route path="*" element={<Navigate to={`/fit-for-duty/${fallback}`} replace />} />
       </Routes>
     </div>

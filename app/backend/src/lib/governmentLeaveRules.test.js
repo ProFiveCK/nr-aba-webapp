@@ -11,7 +11,7 @@ test('ordinary three-month and temporary twelve-month recreation are distinct; t
 });
 test('notice uses calendar days; holidays exempt only recreation/medical; medical eight days use one pool',()=>{
  const c=context();assert.ok(calculateEvaluation(c,{...input('recreation','2026-10-15'),notice_date:'2026-10-01'}).eligible_for_preview);const short=calculateEvaluation(c,{...input('recreation','2026-10-14'),notice_date:'2026-10-01'});
- // Short notice no longer blocks the application; it is flagged so each approver must waive it.
+ // Short notice is a warning only.
  assert.ok(short.eligible_for_preview);assert.match(short.warnings.join(),/14 calendar/);assert.deepEqual(short.short_notice,{required_days:14,given_days:13});
  assert.equal(calculateEvaluation(c,{...input('recreation','2026-10-15'),notice_date:'2026-10-01'}).short_notice,null);
  assert.equal(calculateEvaluation(c,input('recreation','2026-10-26','2026-10-27')).charge,'1.000000');assert.equal(calculateEvaluation(c,input('medical','2026-10-26','2026-10-27')).charge,'1.000000');assert.equal(calculateEvaluation(c,input('special','2026-10-26','2026-10-27')).charge,'2.000000');

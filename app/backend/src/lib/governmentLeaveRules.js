@@ -97,8 +97,8 @@ export function calculateEvaluation(context,input){
    if(input.code==='recreation'){
      const months=period.employment_category==='temporary'?policy.rules.temporary_recreation_months:policy.rules.ordinary_recreation_months;
      const qualified=service.milestone?.(months);if(!qualified||date<qualified)issues.push(`Recreation requires ${months} months of credited continuous service${qualified?`; eligible ${qualified}`:''}.`);
-     // Short notice no longer blocks the application: it is flagged, and each approver must expressly waive it.
-     if(start-today<policy.rules.recreation_notice_days){shortNotice={required_days:policy.rules.recreation_notice_days,given_days:Math.max(0,start-today)};warnings.push(`Short notice: recreation leave needs ${policy.rules.recreation_notice_days} calendar days' notice. The approver must waive the notice requirement to approve this.`);}
+     // Short notice is a warning only: it never blocks applying or approving.
+     if(start-today<policy.rules.recreation_notice_days){shortNotice={required_days:policy.rules.recreation_notice_days,given_days:Math.max(0,start-today)};warnings.push(`Short notice: recreation leave needs ${policy.rules.recreation_notice_days} calendar days' notice.`);}
    }
    if(!common)continue;
    if(!calendar)warnings.push(holidaysMissingNotice(date));

@@ -31,6 +31,10 @@ export function useFitForDutyAccess() {
   };
 }
 
+/** The programme categories already in use, for choosing one again. */
+export const categoriesOf = (programmes: PublicHealthProgramme[]) =>
+  [...new Set(programmes.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort();
+
 /** Why an inactive participant is inactive; null when they are active. */
 export function inactiveReason(participant: PublicHealthParticipant) {
   if (participant.status !== 'inactive') return null;

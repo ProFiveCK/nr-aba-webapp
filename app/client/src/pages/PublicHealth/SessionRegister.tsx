@@ -7,7 +7,8 @@ import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
-import { METHOD_TEXT, looksLikeCard, matchesSearch } from '../../features/public-health/format';
+import { METHOD_TEXT, looksLikeCard, matchesSearch, useFitForDutyAccess } from '../../features/public-health/format';
+import { sessionTime } from '../../features/public-health/calendar';
 import { cardKey, keepScan, unreached, useKeptScans } from '../../features/public-health/offlineScans';
 import { mergeRegister, registerMatches, scanMessage, timeOf } from '../../features/public-health/register';
 import type { ScanMessage } from '../../features/public-health/register';
@@ -38,6 +39,7 @@ export function SessionRegister() {
   const scanning = params.get('scan') === '1';
   const { addToast } = useToast();
   const { confirm } = useConfirm();
+  const { isManager } = useFitForDutyAccess();
   const [session, setSession] = useState<PublicHealthSession | null>(null);
   const [people, setPeople] = useState<PublicHealthPersonAtDoor[]>([]);
   const [loading, setLoading] = useState(true);
@@ -241,7 +243,9 @@ export function SessionRegister() {
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="wellness-section-title truncate">{session.programme}</h2>
-            <p className="mt-0.5 text-sm text-gray-600">{formatDate(session.held_on)}{session.location ? ` · ${session.location}` : ''}</p>
+            <p className="mt-0.5 text-sm text-gray-600">
+              {[formatDate(session.held_on), sessionTime(session), session.location, session.capacity ? `Capacity ${session.capacity}` : ''].filter(Boolean).join(' · ')}
+            </p>
           </div>
           <div className="flex shrink-0 gap-4 text-right">
             <div>
@@ -326,7 +330,7 @@ export function SessionRegister() {
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-semibold text-gray-900">Register</h3>
           <div className="flex flex-wrap justify-end gap-2">
-            {!attendance.length && <button onClick={deleteSession} className="wellness-row-action text-rose-700">Delete session</button>}
+            {!attendance.length && (!session.planned || isManager) && <button onClick={deleteSession} className="wellness-row-action text-rose-700">Delete session</button>}
             <button onClick={() => { if (!busy.current) setPaperOpen(true); }} className="wellness-row-action"
               disabled={!available.length}>Enter paper register</button>
             <button onClick={() => printRegister(session)} className="wellness-row-action" disabled={!attendance.length}><Printer size={14} className="mr-1" aria-hidden="true" />Print</button>

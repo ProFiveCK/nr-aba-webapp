@@ -12,6 +12,7 @@ describe('Fit for Duty help', () => {
     const pm = { ...none, isManager: true, canTakeAttendance: true, canRegister: true, seesPay: true, seesProgramme: true, canManageLogins: true };
     expect(helpTopicsFor(pm).map((t) => t.id)).toEqual(HELP_TOPICS.map((t) => t.id));
     expect(headings(helpTopicsFor(pm), 'pay')).toContain('Payment holds');
+    expect(headings(helpTopicsFor(pm), 'calendar')).toEqual(['Planning sessions', 'Changes', 'On the day']);
   });
 
   it('shows data entry staff check-in and participant updates, not setup, logins, portal or pay', () => {
@@ -27,6 +28,7 @@ describe('Fit for Duty help', () => {
   it('shows view only how to read pay runs, not how to make them', () => {
     const viewer = helpTopicsFor({ ...none, seesPay: true, seesProgramme: true });
     expect(headings(viewer, 'pay')).toEqual(['Reading a pay run']);
+    expect(headings(viewer, 'calendar')).toEqual([]);
     expect(viewer.map((t) => t.id)).not.toContain('attendance');
   });
 

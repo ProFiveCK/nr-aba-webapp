@@ -13,9 +13,11 @@ import { pool } from '../db.js';
 import { withTransaction } from '../lib/transaction.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, badRequest, notFound } from '../lib/serviceError.js';
-import { MANAGE, READ, SEE, STAFF } from '../services/publicHealthAccess.js';
+import { MANAGE, READ, SEE, STAFF, isOfficer } from '../services/publicHealthAccess.js';
 import { recordAudit } from '../services/auditService.js';
-import { cardLabel, departmentLabel, newCardCode, participantCode, readCardCode } from '../lib/fitForDutyRules.js';
+import {
+  PLAN_DAYS, addDays, cardLabel, departmentLabel, newCardCode, participantCode, plannedDates, readCardCode,
+} from '../lib/fitForDutyRules.js';
 import { loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
 
 const router = express.Router();
@@ -53,6 +55,7 @@ const programmeValidators = (creating) => [
   creating
     ? body('name').isString().trim().notEmpty().isLength({ max: 80 }).withMessage('Give the programme a name.')
     : body('name').optional().isString().trim().notEmpty().isLength({ max: 80 }).withMessage('Give the programme a name.'),
+  body('category').optional({ nullable: true }).isString().isLength({ max: 80 }),
   body('schedule').optional({ nullable: true }).isString().isLength({ max: 80 }),
   body('location').optional({ nullable: true }).isString().isLength({ max: 80 }),
   body('points').optional().isInt({ min: 1, max: 10 }).withMessage('Points are 1 to 10.'),
@@ -61,8 +64,8 @@ const programmeValidators = (creating) => [
 ];
 
 function programmeFields(source) {
-  const fields = collectUpdates(source, ['name', 'schedule', 'location', 'points', 'checkout', 'active']);
-  for (const key of ['name', 'schedule', 'location']) if (key in fields) fields[key] = cleanText(fields[key]);
+  const fields = collectUpdates(source, ['name', 'category', 'schedule', 'location', 'points', 'checkout', 'active']);
+  for (const key of ['name', 'category', 'schedule', 'location']) if (key in fields) fields[key] = cleanText(fields[key]);
   if ('points' in fields) fields.points = Number(fields.points);
   for (const key of ['checkout', 'active']) if (key in fields) fields[key] = fields[key] === true || fields[key] === 'true';
   return fields;
@@ -107,6 +110,17 @@ router.patch('/programmes/:id', MANAGE, [param('id').isUUID(), ...programmeValid
     const { clause, values } = buildUpdateAssignments(updates, 1);
     await pool.query(`UPDATE public_health_programmes SET ${clause}, updated_at = NOW() WHERE id = $1`, [before.id, ...values])
       .catch((err) => { throw duplicateName(err); });
+    // A session is worth the points as they stand on the day, so sessions
+    // from today on that nobody has attended yet follow the change.
+    if ('points' in updates || 'checkout' in updates) {
+      await pool.query(
+        `UPDATE public_health_sessions s SET points = pr.points, checkout = pr.checkout
+           FROM public_health_programmes pr
+          WHERE pr.id = $1 AND s.programme_id = pr.id AND s.held_on >= ${TODAY_SQL}
+            AND NOT EXISTS (SELECT 1 FROM public_health_attendance a WHERE a.session_id = s.id)`,
+        [before.id]
+      );
+    }
   }
   const after = await getProgramme(before.id);
   await recordAudit({
@@ -148,11 +162,14 @@ const COUNTS_SQL = (session) => `
 
 const SESSION_SQL = `
   SELECT s.id, s.programme_id, s.held_on, s.points, s.checkout, s.created_at,
-         pr.name AS programme, pr.location, pr.schedule,
+         to_char(s.starts_at, 'HH24:MI') AS starts_at, to_char(s.ends_at, 'HH24:MI') AS ends_at,
+         s.officer, s.instructor, s.capacity, s.target, s.planned, s.cancelled_at, s.cancel_reason, cr.display_name AS cancelled_by,
+         pr.name AS programme, pr.category, COALESCE(s.venue, pr.location) AS location, pr.schedule,
          r.display_name AS opened_by, ${COUNTS_SQL('s.id')}
     FROM public_health_sessions s
     JOIN public_health_programmes pr ON pr.id = s.programme_id
-    LEFT JOIN reviewers r ON r.id = s.created_by`;
+    LEFT JOIN reviewers r ON r.id = s.created_by
+    LEFT JOIN reviewers cr ON cr.id = s.cancelled_by`;
 
 /**
  * A session's register, latest first; with `since`, only the people who came
@@ -216,7 +233,8 @@ router.post(
       const heldOn = req.body.held_on ? String(req.body.held_on).slice(0, 10) : programme.today;
       if (heldOn > programme.today) throw badRequest('A session cannot be in the future.');
       const { rows: [existing] } = await client.query(
-        'SELECT id FROM public_health_sessions WHERE programme_id = $1 AND held_on = $2', [programme.id, heldOn]);
+        'SELECT id, cancelled_at FROM public_health_sessions WHERE programme_id = $1 AND held_on = $2', [programme.id, heldOn]);
+      if (existing?.cancelled_at) throw badRequest('This session was cancelled.');
       if (existing) return existing.id;
       if (!programme.active) throw badRequest('This programme is no longer running.');
       const { rows: [created] } = await client.query(
@@ -258,13 +276,179 @@ router.get(
 router.delete('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
   if (!handleValidation(req, res)) return;
   await withTransaction(pool, async (client) => {
-    const { rows: [session] } = await client.query('SELECT id FROM public_health_sessions WHERE id = $1 FOR UPDATE', [req.params.id]);
+    const { rows: [session] } = await client.query(`${SESSION_SQL} WHERE s.id = $1 FOR UPDATE OF s`, [req.params.id]);
     if (!session) throw notFound('Session not found.');
-    const { rows: [{ n }] } = await client.query('SELECT count(*)::int AS n FROM public_health_attendance WHERE session_id = $1', [session.id]);
-    if (n) throw badRequest('Remove everyone from the register before deleting the session.');
+    if (session.planned && !isOfficer(req.user)) throw new ServiceError(403, 'Only an officer can delete a planned session.');
+    if (session.attended) throw badRequest('Remove everyone from the register before deleting the session.');
     await client.query('DELETE FROM public_health_sessions WHERE id = $1', [session.id]);
+    await recordAudit({
+      client, actor: req.user, action: 'public_health.session.deleted', entityType: 'public_health_session', entityId: session.id,
+      before: sessionAudit(session),
+    });
   });
   res.status(204).end();
+});
+
+// ===== Calendar =====
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SESSION_DETAILS = ['starts_at', 'ends_at', 'venue', 'officer', 'instructor', 'capacity', 'target'];
+
+const sessionValidators = [
+  body('starts_at').optional({ values: 'falsy' }).matches(TIME).withMessage('Give times as hh:mm.'),
+  body('ends_at').optional({ values: 'falsy' }).matches(TIME).withMessage('Give times as hh:mm.'),
+  body('venue').optional({ nullable: true }).isString().isLength({ max: 80 }),
+  body('officer').optional({ nullable: true }).isString().isLength({ max: 80 }),
+  body('instructor').optional({ nullable: true }).isString().isLength({ max: 80 }),
+  body('capacity').optional({ values: 'falsy' }).isInt({ min: 1, max: 10000 }).withMessage('Capacity is a number of people.'),
+  body('target').optional({ values: 'falsy' }).isInt({ min: 1, max: 10000 }).withMessage('The attendance target is a number of people.'),
+];
+
+/** The planned details in `source`, blanks as null. */
+function sessionFields(source) {
+  const fields = collectUpdates(source, SESSION_DETAILS);
+  for (const key of ['starts_at', 'ends_at', 'venue', 'officer', 'instructor']) if (key in fields) fields[key] = cleanText(fields[key]);
+  for (const key of ['capacity', 'target']) if (key in fields) fields[key] = fields[key] === null || fields[key] === '' ? null : Number(fields[key]);
+  return fields;
+}
+
+const endsAfterStart = ({ starts_at: start, ends_at: end }) => !start || !end || start < end;
+
+function sessionAudit(session) {
+  const { programme, held_on, cancel_reason } = session;
+  return { programme, held_on, ...Object.fromEntries(SESSION_DETAILS.map((key) => [key, session[key] ?? null])), cancel_reason };
+}
+
+/** Attendance goes only on a session that is on or before today and not cancelled. */
+function refuseUnheld(session) {
+  if (session.cancelled_at) throw badRequest('This session was cancelled.');
+  if (session.ahead) throw badRequest('This session has not started yet.');
+}
+
+// Plans a programme's sessions: one day, or every chosen weekday up to a last
+// day. Days it already has a session keep it, with these details; cancelled
+// ones stay cancelled.
+router.post(
+  '/sessions/plan',
+  MANAGE,
+  [
+    body('programme_id').isUUID().withMessage('Choose a programme.'),
+    body('from').isISO8601({ strict: true }).withMessage('Choose the date.'),
+    body('until').optional({ values: 'falsy' }).isISO8601({ strict: true }).withMessage('Choose the last date.'),
+    body('weekdays').optional().isArray({ max: 7 }),
+    body('weekdays.*').isInt({ min: 0, max: 6 }),
+    ...sessionValidators,
+  ],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const from = String(req.body.from).slice(0, 10);
+    const until = req.body.until ? String(req.body.until).slice(0, 10) : null;
+    const weekdays = [...new Set((req.body.weekdays ?? []).map(Number))];
+    const fields = sessionFields(req.body);
+    const details = Object.fromEntries(SESSION_DETAILS.map((key) => [key, fields[key] ?? null]));
+    if (!endsAfterStart(details)) throw badRequest('The session must end after it starts.');
+    if (until && until < from) throw badRequest('The last date must be on or after the first.');
+    if (until && until >= addDays(from, PLAN_DAYS)) throw badRequest('Plan up to a year at a time.');
+    if (until && !weekdays.length) throw badRequest('Choose the days it meets.');
+    const dates = plannedDates(from, until, weekdays);
+    if (!dates.length) throw badRequest('None of those days fall between the dates.');
+
+    const { programme, planned } = await withTransaction(pool, async (client) => {
+      const { rows: [programme] } = await client.query(
+        `SELECT id, name, points, checkout, active, ${TODAY_SQL} AS today FROM public_health_programmes WHERE id = $1`, [req.body.programme_id]);
+      if (!programme) throw notFound('Programme not found.');
+      if (!programme.active) throw badRequest('This programme is no longer running.');
+      if (from < programme.today) throw badRequest('Plan sessions from today onwards.');
+      const { rows } = await client.query(
+        `INSERT INTO public_health_sessions
+           (programme_id, held_on, points, checkout, created_by, planned, starts_at, ends_at, venue, officer, instructor, capacity, target)
+         SELECT $1::uuid, d, $2::smallint, $3::boolean, $4::uuid, TRUE, $6::time, $7::time, $8::text, $9::text, $10::text, $11::int, $12::int
+           FROM unnest($5::date[]) AS d
+         ON CONFLICT (programme_id, held_on) DO UPDATE
+            SET planned = TRUE, starts_at = EXCLUDED.starts_at, ends_at = EXCLUDED.ends_at, venue = EXCLUDED.venue,
+                officer = EXCLUDED.officer, instructor = EXCLUDED.instructor, capacity = EXCLUDED.capacity, target = EXCLUDED.target
+          WHERE public_health_sessions.cancelled_at IS NULL
+         RETURNING id`,
+        [programme.id, programme.points, programme.checkout, req.user.id, dates, ...SESSION_DETAILS.map((key) => details[key])]
+      );
+      await recordAudit({
+        client, actor: req.user, action: 'public_health.sessions.planned', entityType: 'public_health_programme', entityId: programme.id,
+        after: { programme: programme.name, from, until, weekdays, sessions: rows.length, ...details },
+      });
+      return { programme, planned: rows.length };
+    });
+    res.status(201).json({ programme_id: programme.id, planned, cancelled: dates.length - planned });
+  }
+);
+
+// Changes a session's details, or moves it to another day while nobody has
+// attended it.
+router.patch(
+  '/sessions/:id',
+  MANAGE,
+  [param('id').isUUID(), body('held_on').optional().isISO8601({ strict: true }).withMessage('Choose a date.'), ...sessionValidators],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const updates = sessionFields(req.body);
+    if (req.body.held_on) updates.held_on = String(req.body.held_on).slice(0, 10);
+    const id = await withTransaction(pool, async (client) => {
+      const { rows: [before] } = await client.query(`SELECT ${TODAY_SQL} AS today, q.* FROM (${SESSION_SQL} WHERE s.id = $1 FOR UPDATE OF s) q`, [req.params.id]);
+      if (!before) throw notFound('Session not found.');
+      if (before.cancelled_at) throw badRequest('Reinstate the session before changing it.');
+      if (updates.held_on === before.held_on) delete updates.held_on;
+      if (updates.held_on && before.attended) throw badRequest('A session with attendance keeps its date.');
+      if (updates.held_on && updates.held_on < before.today) throw badRequest('Move it to today or later.');
+      if (!endsAfterStart({ ...before, ...updates })) throw badRequest('The session must end after it starts.');
+      const { clause, values } = buildUpdateAssignments({ ...updates, planned: true }, 1);
+      await client.query(`UPDATE public_health_sessions SET ${clause} WHERE id = $1`, [before.id, ...values]).catch((err) => {
+        if (err.code === '23505') throw new ServiceError(409, `${before.programme} already has a session on that day.`);
+        throw err;
+      });
+      const { rows: [after] } = await client.query(`${SESSION_SQL} WHERE s.id = $1`, [before.id]);
+      await recordAudit({
+        client, actor: req.user, action: 'public_health.session.updated', entityType: 'public_health_session', entityId: before.id,
+        before: sessionAudit(before), after: sessionAudit(after),
+      });
+      return before.id;
+    });
+    res.json(await getSession(id));
+  }
+);
+
+/** Cancels a session nobody has attended, with the reason, or reinstates it. */
+async function setCancelled(req, reason) {
+  return withTransaction(pool, async (client) => {
+    const { rows: [session] } = await client.query(`${SESSION_SQL} WHERE s.id = $1 FOR UPDATE OF s`, [req.params.id]);
+    if (!session) throw notFound('Session not found.');
+    if (reason && session.attended) throw badRequest('A session with attendance cannot be cancelled.');
+    await client.query(
+      `UPDATE public_health_sessions SET planned = TRUE, cancel_reason = $2::text,
+              cancelled_at = CASE WHEN $2::text IS NULL THEN NULL ELSE NOW() END, cancelled_by = CASE WHEN $2::text IS NULL THEN NULL ELSE $3::uuid END
+        WHERE id = $1`,
+      [session.id, reason, req.user.id]
+    );
+    await recordAudit({
+      client, actor: req.user, entityType: 'public_health_session', entityId: session.id,
+      action: reason ? 'public_health.session.cancelled' : 'public_health.session.reinstated',
+      before: sessionAudit(session), after: { ...sessionAudit(session), cancel_reason: reason },
+    });
+    return session.id;
+  });
+}
+
+router.put(
+  '/sessions/:id/cancelled',
+  MANAGE,
+  [param('id').isUUID(), body('reason').isString().trim().notEmpty().isLength({ max: 200 }).withMessage('Give a reason.')],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    res.json(await getSession(await setCancelled(req, req.body.reason.trim())));
+  }
+);
+
+router.delete('/sessions/:id/cancelled', MANAGE, [param('id').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  res.json(await getSession(await setCancelled(req, null)));
 });
 
 /** What a scan shows at the door: who it was and how their phase stands. */
@@ -303,12 +487,13 @@ router.post(
     if (!byCard && !req.body.participant_id) throw badRequest('Scan a card or choose a participant.');
     const outcome = await withTransaction(pool, async (client) => {
       const { rows: [session] } = await client.query(
-        `SELECT s.id, s.held_on, s.checkout, pr.name AS programme,
+        `SELECT s.id, s.held_on, s.checkout, pr.name AS programme, s.cancelled_at, s.held_on > ${TODAY_SQL} AS ahead,
                 COALESCE(CASE WHEN $2::timestamptz BETWEEN (s.held_on::timestamp AT TIME ZONE 'Pacific/Nauru') AND NOW()
                               THEN $2::timestamptz END, NOW()) AS at
            FROM public_health_sessions s
            JOIN public_health_programmes pr ON pr.id = s.programme_id WHERE s.id = $1`, [req.params.id, req.body.scanned_at ?? null]);
       if (!session) throw notFound('Session not found.');
+      refuseUnheld(session);
       let participant;
       if (byCard) {
         const code = readCardCode(req.body.card);
@@ -370,11 +555,12 @@ router.post(
     const ids = [...new Set(req.body.participant_ids.map((id) => id.toLowerCase()))];
     const outcome = await withTransaction(pool, async (client) => {
       const { rows: [session] } = await client.query(
-        `SELECT s.id, s.held_on, pr.name AS programme FROM public_health_sessions s
+        `SELECT s.id, s.held_on, pr.name AS programme, s.cancelled_at, s.held_on > ${TODAY_SQL} AS ahead FROM public_health_sessions s
            JOIN public_health_programmes pr ON pr.id = s.programme_id WHERE s.id = $1 FOR KEY SHARE OF s`,
         [req.params.id]
       );
       if (!session) throw notFound('Session not found.');
+      refuseUnheld(session);
       const { rows: eligible } = await client.query(
         "SELECT id FROM public_health_participants WHERE id = ANY($1::uuid[]) AND status = 'active' ORDER BY id FOR SHARE",
         [ids]

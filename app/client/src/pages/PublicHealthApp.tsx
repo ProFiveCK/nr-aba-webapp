@@ -8,6 +8,7 @@ import { ParticipantProfile } from './PublicHealth/ParticipantProfile';
 import { Progress } from './PublicHealth/Progress';
 import { Programmes } from './PublicHealth/Programmes';
 import { ProgrammeDetail } from './PublicHealth/ProgrammeDetail';
+import { Calendar } from './PublicHealth/Calendar';
 import { CheckIn } from './PublicHealth/CheckIn';
 import { SessionRegister } from './PublicHealth/SessionRegister';
 import { PayPeriods } from './PublicHealth/PayPeriods';
@@ -17,7 +18,7 @@ import { Logins } from './PublicHealth/Logins';
 import { Help } from './PublicHealth/Help';
 import './PublicHealth/wellness.css';
 
-type Tab = 'participants' | 'dashboard' | 'programmes' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review' | 'logins' | 'help';
+type Tab = 'participants' | 'dashboard' | 'programmes' | 'calendar' | 'check-in' | 'progress' | 'periods' | 'settings' | 'review' | 'logins' | 'help';
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
@@ -44,6 +45,7 @@ export function PublicHealthApp() {
     { id: 'participants', label: 'Participants', show: seesProgramme || canRegister || canVerify },
     { id: 'dashboard', label: 'Dashboard', show: seesProgramme },
     { id: 'programmes', label: 'Programmes', show: seesProgramme },
+    { id: 'calendar', label: 'Calendar', show: seesProgramme },
     { id: 'check-in', label: 'Check-in', show: canTakeAttendance },
     { id: 'progress', label: 'Progress', show: seesProgramme },
     { id: 'periods', label: 'Pay runs', show: seesPay },
@@ -76,6 +78,7 @@ export function PublicHealthApp() {
         {has('participants') && <Route path="participants/:id" element={<ParticipantProfile />} />}
         {has('programmes') && <Route path="programmes" element={<Programmes />} />}
         {has('programmes') && <Route path="programmes/:id" element={<ProgrammeDetail />} />}
+        {has('calendar') && <Route path="calendar" element={<Calendar />} />}
         {has('check-in') && <Route path="check-in" element={<CheckIn />} />}
         {has('check-in') && <Route path="sessions/:id" element={<SessionRegister />} />}
         {has('progress') && <Route path="progress" element={<Progress />} />}

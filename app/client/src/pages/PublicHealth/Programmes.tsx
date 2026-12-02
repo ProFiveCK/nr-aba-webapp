@@ -5,7 +5,7 @@ import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
-import { averageText, useFitForDutyAccess } from '../../features/public-health/format';
+import { averageText, categoriesOf, useFitForDutyAccess } from '../../features/public-health/format';
 import { Field, INPUT } from './fields';
 import type { PublicHealthProgramme } from '../../features/public-health/types';
 
@@ -64,7 +64,7 @@ export function Programmes() {
                       <td className="px-3 py-2">
                         <Link to={`/fit-for-duty/programmes/${p.id}`} onClick={(e) => e.stopPropagation()} className={`font-semibold hover:text-brand hover:underline ${p.active ? 'text-gray-900' : ''}`}>{p.name}</Link>
                         {!p.active && <span className="ml-2 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-500">Ended</span>}
-                        <div className="text-xs text-gray-500">{[p.schedule, p.location].filter(Boolean).join(' · ')}</div>
+                        <div className="text-xs text-gray-500">{[p.category, p.schedule, p.location].filter(Boolean).join(' · ')}</div>
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums">{p.points}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{p.sessions_held}</td>
@@ -80,20 +80,22 @@ export function Programmes() {
         )}
       </section>
       {editing && (
-        <ProgrammeForm programme={editing === 'new' ? null : editing} onSaved={(p) => { saved(p); setEditing(null); }} onClose={() => setEditing(null)} />
+        <ProgrammeForm programme={editing === 'new' ? null : editing} categories={categoriesOf(programmes)} onSaved={(p) => { saved(p); setEditing(null); }} onClose={() => setEditing(null)} />
       )}
     </div>
   );
 }
 
-export function ProgrammeForm({ programme, onSaved, onClose }: {
+export function ProgrammeForm({ programme, categories = [], onSaved, onClose }: {
   programme: PublicHealthProgramme | null;
+  categories?: string[];
   onSaved: (programme: PublicHealthProgramme) => void;
   onClose: () => void;
 }) {
   const { addToast } = useToast();
   const [form, setForm] = useState({
     name: programme?.name ?? '',
+    category: programme?.category ?? '',
     schedule: programme?.schedule ?? '',
     location: programme?.location ?? '',
     points: String(programme?.points ?? 1),
@@ -110,6 +112,7 @@ export function ProgrammeForm({ programme, onSaved, onClose }: {
     setError('');
     const payload = {
       name: form.name.trim(),
+      category: form.category.trim() || null,
       schedule: form.schedule.trim() || null,
       location: form.location.trim() || null,
       points: Number(form.points),
@@ -134,6 +137,10 @@ export function ProgrammeForm({ programme, onSaved, onClose }: {
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <Field label="Name">
           <input value={form.name} onChange={(e) => set('name', e.target.value)} className={INPUT} autoFocus placeholder="e.g. Walking group" />
+        </Field>
+        <Field label="Category">
+          <input value={form.category} onChange={(e) => set('category', e.target.value)} className={INPUT} list="programme-categories" maxLength={80} placeholder="e.g. Exercise" />
+          <datalist id="programme-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
         </Field>
         <Field label="When">
           <input value={form.schedule} onChange={(e) => set('schedule', e.target.value)} className={INPUT} placeholder="e.g. Mon & Thu 5 pm" />

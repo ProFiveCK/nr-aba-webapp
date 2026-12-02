@@ -17,6 +17,7 @@ export interface PublicHealthTier {
 export interface PublicHealthProgramme {
   id: string;
   name: string;
+  category: string | null;
   schedule: string | null;
   location: string | null;
   /** Points one attendance earns. */
@@ -51,9 +52,24 @@ export interface PublicHealthSession {
   id: string;
   programme_id: string;
   programme: string;
+  category: string | null;
+  /** The session's venue, or the programme's. */
   location: string | null;
   schedule: string | null;
   held_on: string;
+  /** hh:mm, when planned. */
+  starts_at: string | null;
+  ends_at: string | null;
+  officer: string | null;
+  instructor: string | null;
+  capacity: number | null;
+  /** How many people it should have. */
+  target: number | null;
+  /** On the calendar, rather than only opened at the door. */
+  planned: boolean;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  cancelled_by: string | null;
   points: number;
   /** Kept from the programme when the session opened. */
   checkout: boolean;

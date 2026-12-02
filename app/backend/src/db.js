@@ -1456,6 +1456,26 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_ph_entries_participant ON public_health_period_entries(participant_id)');
 
+    // The calendar. A programme has a category; a session can be planned
+    // ahead with its time, venue, officer, instructor, capacity and
+    // attendance target, and cancelled with a reason. Only attendance makes a
+    // session count, so planned and cancelled sessions count against no one.
+    await client.query('ALTER TABLE public_health_programmes ADD COLUMN IF NOT EXISTS category TEXT');
+    await client.query(`
+      ALTER TABLE public_health_sessions
+        ADD COLUMN IF NOT EXISTS starts_at TIME,
+        ADD COLUMN IF NOT EXISTS ends_at TIME,
+        ADD COLUMN IF NOT EXISTS venue TEXT,
+        ADD COLUMN IF NOT EXISTS officer TEXT,
+        ADD COLUMN IF NOT EXISTS instructor TEXT,
+        ADD COLUMN IF NOT EXISTS capacity INTEGER CHECK (capacity > 0),
+        ADD COLUMN IF NOT EXISTS target INTEGER CHECK (target > 0),
+        ADD COLUMN IF NOT EXISTS planned BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS cancelled_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS cancel_reason TEXT
+    `);
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id BIGSERIAL PRIMARY KEY,

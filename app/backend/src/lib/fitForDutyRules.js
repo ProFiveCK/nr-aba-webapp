@@ -247,6 +247,24 @@ export function payDatesLeft(anchor, today) {
   return dates;
 }
 
+// ===== Calendar =====
+
+/** Sessions are planned at most this many days ahead in one go. */
+export const PLAN_DAYS = 366;
+
+/**
+ * The days a programme meets: just `from`, or with `until`, every day from
+ * `from` to `until` that falls on one of `weekdays` (0 Sunday to 6 Saturday).
+ */
+export function plannedDates(from, until = null, weekdays = []) {
+  if (!until) return [from];
+  const dates = [];
+  for (let date = from; date <= until; date = addDays(date, 1)) {
+    if (weekdays.includes((dayNumber(date) + 4) % 7)) dates.push(date);
+  }
+  return dates;
+}
+
 /** `counts` scaled to add up to `target`, each keeping its share (largest remainder). */
 export function scaleCounts(counts, target) {
   const total = counts.reduce((sum, n) => sum + n, 0);

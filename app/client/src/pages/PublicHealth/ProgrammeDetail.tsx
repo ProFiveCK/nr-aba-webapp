@@ -28,7 +28,7 @@ export function ProgrammeDetail() {
     try {
       const [p, s] = await Promise.all([
         apiClient.get<PublicHealthProgramme>(`/public-health/programmes/${id}`),
-        apiClient.get<PublicHealthSession[]>(`/public-health/sessions?programme_id=${id}`),
+        apiClient.get<PublicHealthSession[]>(`/public-health/sessions?programme_id=${id}&to=${todayIsoDate()}`),
       ]);
       setProgramme(p);
       setSessions(s || []);
@@ -66,7 +66,7 @@ export function ProgrammeDetail() {
               {!programme.active && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">Ended</span>}
             </div>
             <p className="mt-1 text-sm text-gray-600">
-              {[programme.schedule, programme.location, `${programme.points} point${programme.points === 1 ? '' : 's'} per session`,
+              {[programme.category, programme.schedule, programme.location, `${programme.points} point${programme.points === 1 ? '' : 's'} per session`,
                 programme.checkout ? 'Check-out' : null].filter(Boolean).join(' · ')}
             </p>
           </div>
@@ -89,7 +89,12 @@ export function ProgrammeDetail() {
           <ul className="mt-3 divide-y divide-gray-100 rounded-xl border border-gray-200">
             {sessions.map((s) => (
               <li key={s.id}>
-                {canTakeAttendance ? (
+                {s.cancelled_at ? (
+                  <div className="flex items-center gap-3 px-4 py-3">
+                    <span className="w-28 font-medium tabular-nums text-gray-400 line-through">{formatDate(s.held_on)}</span>
+                    <span className="text-sm text-rose-700">Cancelled · {s.cancel_reason}</span>
+                  </div>
+                ) : canTakeAttendance ? (
                   <Link to={`/fit-for-duty/sessions/${s.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-[#f5f8fc]">
                     <span className="w-28 font-medium tabular-nums text-gray-900">{formatDate(s.held_on)}</span>
                     <span className={`text-sm tabular-nums ${s.attended ? 'text-gray-700' : 'text-gray-400'}`}>{s.attended} attended</span>

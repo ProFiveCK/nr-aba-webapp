@@ -10,8 +10,8 @@ import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
-  LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveReason, money, phaseText, portalLink, registrationGap,
-  screeningText, useFitForDutyAccess,
+  ABSENCE_TEXT, LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveReason, money, percentText, phaseText, portalLink,
+  registrationGap, screeningText, share, useFitForDutyAccess,
 } from '../../features/public-health/format';
 import { LevelBadge } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
@@ -19,10 +19,10 @@ import { LevelForm } from './LevelForm';
 import { ParticipantForm } from './ParticipantForm';
 import { printCards, printParticipantReport, printSignInSlip } from './printing';
 import type {
-  PublicHealthParticipantRecord, PublicHealthPortalIssue, PublicHealthScreeningCheck, PublicHealthScreeningStatus,
+  PublicHealthAbsence, PublicHealthParticipantRecord, PublicHealthPortalIssue, PublicHealthScreeningCheck, PublicHealthScreeningStatus,
 } from '../../features/public-health/types';
 
-type Dialog = 'level' | 'edit';
+type Dialog = 'level' | 'edit' | 'absence';
 
 /**
  * One participant: where they stand (level, this phase, ready to move up),
@@ -106,6 +106,10 @@ export function ParticipantProfile() {
     } finally {
       setDeleting(false);
     }
+  };
+  const removeAbsence = async (absence: PublicHealthAbsence) => {
+    if (!(await confirm({ title: 'Remove?', message: `${ABSENCE_TEXT[absence.kind]}, ${formatDate(absence.starts_on)} – ${formatDate(absence.ends_on)}. Sessions missed in it will count again.`, confirmLabel: 'Remove', tone: 'danger' }))) return;
+    await act(() => apiClient.delete<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/absences/${absence.id}`), 'Removed.');
   };
   const reissue = async () => {
     if (!(await confirm({ title: 'Replace card?', message: `${record.full_name} gets a new card code. The old card stops working.`, confirmLabel: 'Replace card', tone: 'danger' }))) return;
@@ -200,7 +204,11 @@ export function ParticipantProfile() {
             <SectionHead title="This phase" detail={phaseText(phase)} />
             <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
               <AttendanceMeter tally={phase} onTrack={phase.on_track} label="Sessions attended this phase" />
-              <p className="text-sm tabular-nums text-gray-700">{phase.earned} of {phase.available} points</p>
+              <div className="text-sm tabular-nums text-gray-700 sm:text-right">
+                <p>{phase.earned} of {phase.available} points · needs {phase.percent}%</p>
+                {phase.needed > 0 && <p className="font-semibold text-amber-800">{phase.needed} point{phase.needed === 1 ? '' : 's'} short</p>}
+                {phase.excused > 0 && <p className="text-gray-500">{phase.excused} excused</p>}
+              </div>
             </div>
             {record.phase_missed.length > 0 && (
               <p className="mt-3 text-sm text-amber-800">
@@ -239,8 +247,33 @@ export function ParticipantProfile() {
             </section>
           )}
 
+          {(isManager || record.absences.length > 0) && (
+            <section className="app-panel p-5 sm:p-6">
+              <SectionHead title="Absences and exemptions"
+                action={isManager && <button onClick={() => setDialog('absence')} className="wellness-row-action">Add</button>} />
+              {!record.absences.length ? <p className="mt-3 text-sm text-gray-600">None.</p> : (
+                <ul className="mt-3 divide-y divide-gray-100 rounded-xl border border-gray-200 text-sm">
+                  {record.absences.map((a) => (
+                    <li key={a.id} className="flex flex-wrap items-start gap-x-4 gap-y-1 px-4 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-gray-900">{ABSENCE_TEXT[a.kind]} · {formatDate(a.starts_on)}{a.ends_on !== a.starts_on ? ` – ${formatDate(a.ends_on)}` : ''}</p>
+                        {a.reason && <p className="break-words text-gray-700">{a.reason}</p>}
+                        <p className="text-xs text-gray-500">Approved by {a.approved_by || '—'} · {formatDate(a.approved_at)}</p>
+                      </div>
+                      {isManager && <button onClick={() => removeAbsence(a)} className="text-xs font-semibold text-rose-700 hover:underline">Remove</button>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           <section className="app-panel p-5 sm:p-6">
-            <SectionHead title="Attendance" detail={`${record.sessions_attended_total} session${record.sessions_attended_total === 1 ? '' : 's'}`} />
+            <SectionHead title="Attendance" detail={[
+              `${record.sessions_attended_total} session${record.sessions_attended_total === 1 ? '' : 's'}`,
+              `${record.overall.earned} point${record.overall.earned === 1 ? '' : 's'}`,
+              record.overall.available ? percentText(share(record.overall)) : null,
+            ].filter(Boolean).join(' · ')} />
             {!record.attendance.length ? (
               <p className="mt-3 text-sm text-gray-600">None yet.</p>
             ) : (
@@ -265,7 +298,9 @@ export function ParticipantProfile() {
                           </td>
                           <td className="px-3 py-2">{a.programme}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{a.points}</td>
-                          <td className="px-3 py-2 text-xs text-gray-600">{METHOD_TEXT[a.method]}{a.recorded_by ? ` · ${a.recorded_by}` : ''}</td>
+                          <td className="px-3 py-2 text-xs text-gray-600">
+                            {METHOD_TEXT[a.method]}{a.recorded_by ? ` · ${a.recorded_by}` : ''}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -364,6 +399,14 @@ export function ParticipantProfile() {
 
       {dialog === 'level' && <LevelForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
       {dialog === 'edit' && <ParticipantForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
+      {dialog === 'absence' && (
+        <AbsenceDialog onClose={() => setDialog(null)} onSave={async (absence) => {
+          const updated = await apiClient.post<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/absences`, absence);
+          setRecord(updated);
+          setDialog(null);
+          addToast('Recorded.', 'success');
+        }} />
+      )}
       {completing && (
         <CompletedDialog check={completing} onClose={() => setCompleting(null)}
           onSave={async (on) => { await setScreening(completing, 'completed', on); setCompleting(null); }} />
@@ -468,6 +511,63 @@ function CompletedDialog({ check, onSave, onClose }: {
         <ModalActions>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button type="submit" loading={saving} disabled={!on}>Save</Button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+/** An approved absence or medical exemption; the officer recording it approves it. */
+function AbsenceDialog({ onSave, onClose }: {
+  onSave: (absence: Pick<PublicHealthAbsence, 'kind' | 'starts_on' | 'ends_on' | 'reason'>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState({ kind: 'absence' as PublicHealthAbsence['kind'], starts_on: todayIsoDate(), ends_on: todayIsoDate(), reason: '' });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((prev) => ({ ...prev, [key]: value }));
+  const backwards = Boolean(form.starts_on && form.ends_on && form.ends_on < form.starts_on);
+  return (
+    <Modal title="Add absence or exemption" onClose={onClose} closeDisabled={saving} size="sm">
+      <form className="space-y-4" onSubmit={async (e) => {
+        e.preventDefault();
+        setSaving(true);
+        setError('');
+        try {
+          await onSave({ ...form, reason: form.reason.trim() });
+        } catch (err) {
+          setError((err as Error)?.message || 'It could not be recorded.');
+        } finally {
+          setSaving(false);
+        }
+      }}>
+        <fieldset className="flex flex-wrap gap-4 text-sm text-gray-700">
+          <legend className="sr-only">Type</legend>
+          {(['absence', 'medical'] as const).map((kind) => (
+            <label key={kind} className="flex items-center gap-2">
+              <input type="radio" name="kind" checked={form.kind === kind} onChange={() => set('kind', kind)} />{ABSENCE_TEXT[kind]}
+            </label>
+          ))}
+        </fieldset>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block text-sm font-medium text-gray-700">
+            From
+            <AustralianDateInput value={form.starts_on} onChange={(e) => set('starts_on', e.target.value)} name="starts_on" className="wellness-input mt-1 w-full" />
+          </label>
+          <label className="block text-sm font-medium text-gray-700">
+            To
+            <AustralianDateInput value={form.ends_on} onChange={(e) => set('ends_on', e.target.value)} name="ends_on" className="wellness-input mt-1 w-full" />
+          </label>
+        </div>
+        {backwards && <p className="text-sm font-semibold text-rose-700">The last day is before the first.</p>}
+        <label className="block text-sm font-medium text-gray-700">
+          Reason
+          <input value={form.reason} onChange={(e) => set('reason', e.target.value)} maxLength={200} className="wellness-input mt-1 w-full" />
+        </label>
+        {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
+        <ModalActions>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" loading={saving} disabled={!form.starts_on || !form.ends_on || backwards || !form.reason.trim()}>Save</Button>
         </ModalActions>
       </form>
     </Modal>

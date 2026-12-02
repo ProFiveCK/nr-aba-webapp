@@ -396,9 +396,9 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
       const moved = await call('PATCH', `/participants/${id}/level`, { level: 'LV1', reason: 'Verified' });
       assert.deepEqual([moved.status, moved.json.current_level, moved.json.ready_level], [200, 'LV1', null]);
 
-      // Someone who drops back to LV0 needs a completed phase again, but is not refused.
+      // Someone back at LV0 and still verified is ready for LV1 again.
       await call('PATCH', `/participants/${id}/level`, { level: 'LV0', reason: 'demoted' });
-      assert.equal((await summary(id)).ready_level, null);
+      assert.equal((await summary(id)).ready_level, 'LV1');
       assert.equal((await call('PATCH', `/participants/${id}/level`, { level: 'LV1', reason: 'restored' })).status, 200);
     } finally {
       await pool.query('DELETE FROM public_health_screening_checks WHERE item_id = $1', [item.id]);

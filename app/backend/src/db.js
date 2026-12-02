@@ -1389,6 +1389,52 @@ export async function initSchema() {
       );
     `);
 
+    // Approved absences and medical exemptions: sessions a participant
+    // misses on these days count neither for nor against them. The officer
+    // who records one approves it.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_absences (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        participant_id UUID NOT NULL REFERENCES public_health_participants(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('absence', 'medical')),
+        starts_on DATE NOT NULL,
+        ends_on DATE NOT NULL CHECK (ends_on >= starts_on),
+        reason TEXT NOT NULL CHECK (btrim(reason) <> '' AND length(reason) <= 200),
+        approved_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_ph_absences_participant ON public_health_absences(participant_id, starts_on)');
+
+    // Check-out, where a programme uses it. Each session keeps the setting it
+    // was opened with, as it keeps its points.
+    await client.query('ALTER TABLE public_health_programmes ADD COLUMN IF NOT EXISTS checkout BOOLEAN NOT NULL DEFAULT FALSE');
+    await client.query('ALTER TABLE public_health_sessions ADD COLUMN IF NOT EXISTS checkout BOOLEAN NOT NULL DEFAULT FALSE');
+    await client.query(`
+      ALTER TABLE public_health_attendance
+        ADD COLUMN IF NOT EXISTS checked_out_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS checked_out_by UUID REFERENCES reviewers(id) ON DELETE SET NULL
+    `);
+
+    // Each level has its own phase length and attendance share, starting
+    // from the single programme-wide rule they replace.
+    await client.query(`
+      ALTER TABLE public_health_tiers
+        ADD COLUMN IF NOT EXISTS phase_weeks SMALLINT CHECK (phase_weeks BETWEEN 1 AND 104),
+        ADD COLUMN IF NOT EXISTS attendance_percent SMALLINT CHECK (attendance_percent BETWEEN 1 AND 100)
+    `);
+    await client.query(`
+      UPDATE public_health_tiers
+         SET phase_weeks = COALESCE(phase_weeks, (SELECT phase_weeks FROM public_health_settings WHERE id), 12),
+             attendance_percent = COALESCE(attendance_percent, (SELECT attendance_percent FROM public_health_settings WHERE id), 100)
+       WHERE phase_weeks IS NULL OR attendance_percent IS NULL
+    `);
+    await client.query(`
+      ALTER TABLE public_health_tiers
+        ALTER COLUMN phase_weeks SET DEFAULT 12, ALTER COLUMN phase_weeks SET NOT NULL,
+        ALTER COLUMN attendance_percent SET DEFAULT 100, ALTER COLUMN attendance_percent SET NOT NULL
+    `);
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id BIGSERIAL PRIMARY KEY,

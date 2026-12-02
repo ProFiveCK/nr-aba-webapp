@@ -139,3 +139,5 @@ export const LEVEL_CHANGE_TEXT: Record<string, string> = {
 };
 
 export const METHOD_TEXT: Record<'scan' | 'name', string> = { scan: 'Card', name: 'By name' };
+
+export const ABSENCE_TEXT: Record<'absence' | 'medical', string> = { absence: 'Approved absence', medical: 'Medical exemption' };

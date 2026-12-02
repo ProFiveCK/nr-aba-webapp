@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { Button, Modal, ModalActions } from '../../components/Ui';
 import { matchesSearch } from '../../features/public-health/format';
-import type { PublicHealthParticipant } from '../../features/public-health/types';
+import type { PublicHealthPersonAtDoor } from '../../features/public-health/types';
 import { Field, INPUT, LevelBadge } from './fields';
 
 export function ParticipantSelectionDialog({
   participants, title, description, searchLabel, actionLabel, allowSelectAll = false, onSubmit, onClose,
 }: {
-  participants: PublicHealthParticipant[];
+  participants: PublicHealthPersonAtDoor[];
   title: string;
   description: string;
   searchLabel: string;

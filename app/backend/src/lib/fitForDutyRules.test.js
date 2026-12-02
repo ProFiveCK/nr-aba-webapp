@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
   addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, duplicatesOf, levelProgress, nameKey, newCardCode, nextLevel,
-  paidByDefault, possibleDuplicates,
+  paidByDefault, phaseRule, pointsNeeded, possibleDuplicates,
   payWindow, phaseMet, readCardCode, readyLevel, registrationMissing, screeningStatus, tally, verificationMissing,
 } from './fitForDutyRules.js';
 
@@ -51,8 +51,22 @@ describe('attendance', () => {
   ];
 
   test('a tally counts sessions and points between two dates, inclusive', () => {
-    assert.deepEqual(tally(sessions, new Set(['a', 'b']), '2026-11-02', '2026-11-05'), { held: 2, attended: 2, available: 3, earned: 3 });
-    assert.deepEqual(tally(sessions, new Set(['a']), '2026-11-01', '2026-11-30'), { held: 3, attended: 1, available: 4, earned: 1 });
+    assert.deepEqual(tally(sessions, new Set(['a', 'b']), '2026-11-02', '2026-11-05'), { held: 2, attended: 2, available: 3, earned: 3, excused: 0 });
+    assert.deepEqual(tally(sessions, new Set(['a']), '2026-11-01', '2026-11-30'), { held: 3, attended: 1, available: 4, earned: 1, excused: 0 });
+  });
+
+  test('a session missed while excused counts neither for nor against them; one they came to anyway still counts', () => {
+    const away = [{ starts_on: '2026-11-04', ends_on: '2026-11-09' }];
+    assert.deepEqual(tally(sessions, new Set(['a']), '2026-11-01', '2026-11-30', away), { held: 1, attended: 1, available: 1, earned: 1, excused: 2 });
+    assert.deepEqual(tally(sessions, new Set(['a', 'c']), '2026-11-01', '2026-11-30', away), { held: 2, attended: 2, available: 2, earned: 2, excused: 1 });
+    assert.equal(attendedNothing(tally(sessions, new Set(), '2026-11-05', '2026-11-09', away)), false, 'a fortnight fully excused is not a fortnight missed');
+  });
+
+  test('points needed are what is still to earn for the share of points on offer so far', () => {
+    assert.equal(pointsNeeded({ available: 10, earned: 6 }, 80), 2);
+    assert.equal(pointsNeeded({ available: 10, earned: 9 }, 80), 0);
+    assert.equal(pointsNeeded({ available: 3, earned: 2 }, 75), 1, 'part points round up');
+    assert.equal(pointsNeeded({ available: 0, earned: 0 }, 100), 0);
   });
 
   test('attending nothing needs sessions to have been held', () => {
@@ -116,6 +130,25 @@ describe('moving up', () => {
     const quiet = progress([], '2026-12-01', { sessions: [] });
     assert.equal(quiet.completed_phases[0].met, false);
     assert.equal(quiet.phase.on_track, true, 'nothing held yet, nothing missed');
+  });
+
+  test('each level has its own phase length and share, 12 weeks and 100% unless set', () => {
+    const tiers = [{ code: 'LV1', phase_weeks: 4, attendance_percent: 75 }, { code: 'LV2', phase_weeks: 8, attendance_percent: 90 }];
+    assert.deepEqual(phaseRule(tiers, 'LV2'), { phaseWeeks: 8, percent: 90 });
+    assert.deepEqual(phaseRule(tiers, 'LV3'), { phaseWeeks: 12, percent: 100 });
+    const missedTwo = all(4).filter((id) => !['mon1', 'thu2'].includes(id));
+    assert.equal(progress(missedTwo, '2026-12-01', phaseRule(tiers, 'LV1')).ready_level, 'LV2', '6 of 8 is 75%');
+  });
+
+  test('an excused week leaves the phase met, and the current phase says what is still needed', () => {
+    const away = [{ starts_on: '2026-11-16', ends_on: '2026-11-22' }];
+    const skippedWeek = all(4).filter((id) => !['mon2', 'thu2'].includes(id));
+    assert.equal(progress(skippedWeek, '2026-12-01').ready_level, null);
+    const excused = progress(skippedWeek, '2026-12-01', { excused: away });
+    assert.equal(excused.ready_level, 'LV2');
+    assert.deepEqual([excused.completed_phases[0].held, excused.completed_phases[0].excused], [6, 2]);
+    const running = progress(['mon0'], '2026-11-10', { percent: 50 });
+    assert.deepEqual([running.phase.available, running.phase.earned, running.phase.needed, running.phase.percent], [3, 1, 1, 50]);
   });
 
   test('the top level has nowhere to move, and LV0 earns its way back to LV1', () => {
@@ -227,12 +260,10 @@ describe('Level 0 until verified', () => {
     assert.deepEqual(verificationMissing([], done), []);
   });
 
-  test('someone new at LV0 is ready for LV1 once verified; someone who dropped back also needs a phase', () => {
-    assert.equal(readyLevel({ level: 'LV0', phaseReady: null, unverified: [], droppedBack: false }), 'LV1');
-    assert.equal(readyLevel({ level: 'LV0', phaseReady: 'LV1', unverified: ['screening'], droppedBack: false }), null);
-    assert.equal(readyLevel({ level: 'LV0', phaseReady: null, unverified: [], droppedBack: true }), null);
-    assert.equal(readyLevel({ level: 'LV0', phaseReady: 'LV1', unverified: [], droppedBack: true }), 'LV1');
-    assert.equal(readyLevel({ level: 'LV1', phaseReady: 'LV2', unverified: ['phone'], droppedBack: false }), 'LV2', 'above LV0 the phase decides');
-    assert.equal(readyLevel({ level: 'LV1', phaseReady: null, unverified: [], droppedBack: false }), null);
+  test('someone at LV0 is ready for LV1 once verified', () => {
+    assert.equal(readyLevel({ level: 'LV0', phaseReady: null, unverified: [] }), 'LV1');
+    assert.equal(readyLevel({ level: 'LV0', phaseReady: 'LV1', unverified: ['screening'] }), null);
+    assert.equal(readyLevel({ level: 'LV1', phaseReady: 'LV2', unverified: ['phone'] }), 'LV2', 'above LV0 the phase decides');
+    assert.equal(readyLevel({ level: 'LV1', phaseReady: null, unverified: [] }), null);
   });
 });

@@ -17,9 +17,6 @@ export function SettingsPanel() {
   const [tiers, setTiers] = useState<PublicHealthTier[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [rule, setRule] = useState({ phase_weeks: '12', attendance_percent: '100' });
-  const [savedRule, setSavedRule] = useState(rule);
-  const [savingRule, setSavingRule] = useState(false);
   const [deptCode, setDeptCode] = useState('');
   const [savedDept, setSavedDept] = useState('');
   const [savingDept, setSavingDept] = useState(false);
@@ -47,9 +44,6 @@ export function SettingsPanel() {
       setSavedReference(settings?.funding_account_reference ?? '');
       setExpected(String(settings.participant_target));
       setSavedExpected(String(settings.participant_target));
-      const current = { phase_weeks: String(settings.phase_weeks), attendance_percent: String(settings.attendance_percent) };
-      setRule(current);
-      setSavedRule(current);
     } catch (err) {
       addToast((err as Error)?.message || 'Failed to load settings.', 'error');
     } finally {
@@ -69,12 +63,16 @@ export function SettingsPanel() {
     setSaving(true);
     try {
       for (const t of tiers) {
-        if (t.code === 'LV0') continue; // LV0 is always $0
-        await apiClient.put(`/public-health/tiers/${t.code}`, { monthly_amount: Number(t.monthly_amount) });
+        await apiClient.put(`/public-health/tiers/${t.code}`, {
+          // LV0 is never paid.
+          ...(t.code === 'LV0' ? {} : { monthly_amount: Number(t.monthly_amount) }),
+          phase_weeks: Number(t.phase_weeks),
+          attendance_percent: Number(t.attendance_percent),
+        });
       }
-      addToast('Allowances saved. New pay runs use these amounts.', 'success');
+      addToast('Levels saved.', 'success');
     } catch (err) {
-      addToast((err as Error)?.message || 'Failed to save allowances.', 'error');
+      addToast((err as Error)?.message || 'The levels could not be saved.', 'error');
     } finally {
       setSaving(false);
     }
@@ -109,22 +107,6 @@ export function SettingsPanel() {
     }
   };
 
-  const saveRule = async () => {
-    setSavingRule(true);
-    try {
-      const saved = await apiClient.put<PublicHealthSettings>('/public-health/settings', {
-        phase_weeks: Number(rule.phase_weeks), attendance_percent: Number(rule.attendance_percent),
-      });
-      const current = { phase_weeks: String(saved.phase_weeks), attendance_percent: String(saved.attendance_percent) };
-      setRule(current);
-      setSavedRule(current);
-      addToast('Saved.', 'success');
-    } catch (err) {
-      addToast((err as Error)?.message || 'The rule could not be saved.', 'error');
-    } finally {
-      setSavingRule(false);
-    }
-  };
   const saveExpected = async () => {
     setSavingExpected(true);
     try {
@@ -139,11 +121,11 @@ export function SettingsPanel() {
     }
   };
 
-  const ruleChanged = rule.phase_weeks !== savedRule.phase_weeks || rule.attendance_percent !== savedRule.attendance_percent;
-
-  const setTier = (code: PublicHealthTierCode, value: string) => {
-    setTiers((prev) => prev.map((t) => (t.code === code ? { ...t, monthly_amount: Number(value) || 0 } : t)));
+  const setTier = (code: PublicHealthTierCode, key: 'monthly_amount' | 'phase_weeks' | 'attendance_percent', value: string) => {
+    setTiers((prev) => prev.map((t) => (t.code === code ? { ...t, [key]: value === '' ? '' : Number(value) } : t)));
   };
+  const tiersValid = tiers.every((t) => Number(t.phase_weeks) >= 1 && Number(t.phase_weeks) <= 104
+    && Number(t.attendance_percent) >= 1 && Number(t.attendance_percent) <= 100 && Number(t.monthly_amount) >= 0);
 
   if (loading) return <div className="app-panel p-6"><LoadingState label="Loading settings…" /></div>;
 
@@ -154,18 +136,18 @@ export function SettingsPanel() {
       </section>
 
       <section className="app-panel p-6">
-        <h2 className="text-lg font-semibold text-gray-900">Allowance per level</h2>
+        <h2 className="text-lg font-semibold text-gray-900">Levels</h2>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {LEVELS.map((code) => {
             const tier = tiers.find((t) => t.code === code);
             const locked = code === 'LV0';
             return (
-              <div key={code} className="rounded-xl border border-gray-200 bg-gray-50/50 p-4">
-                <div className="flex items-center justify-between">
+              <div key={code} className="space-y-3 rounded-xl border border-gray-200 bg-gray-50/50 p-4">
+                <div className="flex items-center justify-between gap-2">
                   <LevelBadge level={code} />
-                  {tier?.description && <span className="text-xs text-gray-500">{tier.description}</span>}
+                  {tier?.description && <span className="text-right text-xs text-gray-500">{tier.description}</span>}
                 </div>
-                <label className="mt-3 block text-xs font-medium text-gray-600">
+                <label className="block text-xs font-medium text-gray-600">
                   Per fortnight
                   <div className="mt-1 flex items-center gap-2">
                     <span className="text-gray-500">$</span>
@@ -175,42 +157,30 @@ export function SettingsPanel() {
                       step="0.01"
                       disabled={locked}
                       value={locked ? 0 : tier?.monthly_amount ?? 0}
-                      onChange={(e) => setTier(code, e.target.value)}
+                      onChange={(e) => setTier(code, 'monthly_amount', e.target.value)}
                       className={`${INPUT} tabular-nums disabled:bg-gray-100 disabled:text-gray-400`}
                     />
                   </div>
                 </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block text-xs font-medium text-gray-600">
+                    Phase (weeks)
+                    <input type="number" min={1} max={104} value={tier?.phase_weeks ?? ''}
+                      onChange={(e) => setTier(code, 'phase_weeks', e.target.value)} className={`${INPUT} mt-1 tabular-nums`} />
+                  </label>
+                  <label className="block text-xs font-medium text-gray-600">
+                    Attend (%)
+                    <input type="number" min={1} max={100} value={tier?.attendance_percent ?? ''}
+                      onChange={(e) => setTier(code, 'attendance_percent', e.target.value)} className={`${INPUT} mt-1 tabular-nums`} />
+                  </label>
+                </div>
               </div>
             );
           })}
         </div>
         <div className="mt-4 flex justify-end">
-          <button onClick={saveTiers} disabled={saving} className="toolbar-button wellness-primary">{saving ? 'Saving…' : 'Save allowances'}</button>
+          <button onClick={saveTiers} disabled={saving || !tiersValid} className="toolbar-button wellness-primary">{saving ? 'Saving…' : 'Save levels'}</button>
         </div>
-      </section>
-
-      <section className="app-panel p-6">
-        <h2 className="text-lg font-semibold text-gray-900">Moving up a level</h2>
-        <div className="mt-4 flex flex-wrap items-end gap-4">
-          <label className="block text-xs font-medium text-gray-600">
-            Phase length
-            <div className="mt-1 flex items-center gap-2">
-              <input type="number" min={1} max={104} value={rule.phase_weeks} onChange={(e) => setRule((r) => ({ ...r, phase_weeks: e.target.value }))} className={`${INPUT} w-24 tabular-nums`} />
-              <span className="text-sm text-gray-600">weeks</span>
-            </div>
-          </label>
-          <label className="block text-xs font-medium text-gray-600">
-            Sessions to attend
-            <div className="mt-1 flex items-center gap-2">
-              <input type="number" min={1} max={100} value={rule.attendance_percent} onChange={(e) => setRule((r) => ({ ...r, attendance_percent: e.target.value }))} className={`${INPUT} w-24 tabular-nums`} />
-              <span className="text-sm text-gray-600">%</span>
-            </div>
-          </label>
-          <button onClick={saveRule} disabled={savingRule || !ruleChanged} className="toolbar-button wellness-primary">{savingRule ? 'Saving…' : 'Save'}</button>
-        </div>
-        <p className="mt-3 text-sm text-gray-600">
-          Ready for the next level after a {rule.phase_weeks || '…'}-week phase with {rule.attendance_percent === '100' ? 'every session attended' : `${rule.attendance_percent || '…'}% of session points earned`}.
-        </p>
       </section>
 
       <section className="app-panel p-6">

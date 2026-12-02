@@ -97,6 +97,7 @@ export function ProgrammeForm({ programme, onSaved, onClose }: {
     schedule: programme?.schedule ?? '',
     location: programme?.location ?? '',
     points: String(programme?.points ?? 1),
+    checkout: programme?.checkout ?? false,
     active: programme?.active ?? true,
   });
   const [saving, setSaving] = useState(false);
@@ -112,6 +113,7 @@ export function ProgrammeForm({ programme, onSaved, onClose }: {
       schedule: form.schedule.trim() || null,
       location: form.location.trim() || null,
       points: Number(form.points),
+      checkout: form.checkout,
       ...(programme ? { active: form.active } : {}),
     };
     try {
@@ -144,6 +146,10 @@ export function ProgrammeForm({ programme, onSaved, onClose }: {
             {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </Field>
+        <label className="flex items-center gap-2 text-sm text-gray-700">
+          <input type="checkbox" checked={form.checkout} onChange={(e) => set('checkout', e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
+          Check-out
+        </label>
         {programme && (
           <label className="flex items-center gap-2 text-sm text-gray-700">
             <input type="checkbox" checked={form.active} onChange={(e) => set('active', e.target.checked)} className="h-4 w-4 rounded border-gray-300" />

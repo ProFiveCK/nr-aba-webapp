@@ -11,8 +11,8 @@ import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, levelProgress, participantCode, readyLevel, registrationMissing,
-  screeningStatus, tally, verificationMissing,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, excusedOn, levelProgress, participantCode, phaseRule, readyLevel,
+  registrationMissing, screeningStatus, tally, verificationMissing,
 } from '../lib/fitForDutyRules.js';
 
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
@@ -23,16 +23,34 @@ export const canManage = (user) => user?.permissions?.[PERMISSIONS.PUBLIC_HEALTH
 /** The programme-wide settings: one row, read by the pay runs, the ABA upload and the level rule. */
 export async function loadProgrammeSettings(db = pool) {
   const { rows: [row] } = await db.query(
-    'SELECT department_code, phase_weeks, attendance_percent, funding_account_reference, participant_target, updated_at FROM public_health_settings WHERE id = TRUE'
+    'SELECT department_code, funding_account_reference, participant_target, updated_at FROM public_health_settings WHERE id = TRUE'
   );
   return {
     department_code: row?.department_code ?? null,
-    phase_weeks: row?.phase_weeks ?? 12,
-    attendance_percent: row?.attendance_percent ?? 100,
     funding_account_reference: row?.funding_account_reference ?? null,
     participant_target: row?.participant_target ?? 640,
     updated_at: row?.updated_at ?? null,
   };
+}
+
+/** Each level's phase length and attendance share, for phaseRule. */
+export async function loadLevelRules(db = pool) {
+  const { rows } = await db.query('SELECT code, phase_weeks, attendance_percent FROM public_health_tiers');
+  return rows;
+}
+
+/** `{ participant_id: [{ starts_on, ends_on }] }`: the days each participant is excused. */
+export async function excusedDays(db, participantId = null) {
+  const { rows } = await db.query(
+    'SELECT participant_id, starts_on, ends_on FROM public_health_absences WHERE ($1::uuid IS NULL OR participant_id = $1)',
+    [participantId]
+  );
+  const map = new Map();
+  for (const { participant_id: id, ...range } of rows) {
+    if (!map.has(id)) map.set(id, []);
+    map.get(id).push(range);
+  }
+  return map;
 }
 
 /** The screening checklist as it stands: the items not retired, in the order they were added. */
@@ -74,7 +92,7 @@ export async function heldSessions(db, from, to = null) {
   return rows;
 }
 
-/** `{ participant_id: Set(session_id) }` for the given sessions. */
+/** `{ participant_id: Set(session_id) }` for the given sessions: the attendance that counts. */
 export async function attendanceBy(db, sessionIds, participantId = null) {
   const { rows } = await db.query(
     `SELECT participant_id, session_id FROM public_health_attendance
@@ -103,7 +121,6 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
             COALESCE(att.n, 0) AS sessions_attended_total,
             dp.department_code, dp.division_code, dp.name AS department_name,
             CASE WHEN pl.participant_id IS NULL THEN NULL WHEN pl.must_change THEN 'temporary' ELSE 'active' END AS portal,
-            EXISTS (SELECT 1 FROM public_health_participant_levels x WHERE x.participant_id = p.id AND x.level <> 'LV0') AS was_paid_level,
             (pl.last_login_at AT TIME ZONE 'Pacific/Nauru')::date AS portal_last_login_at,
             CASE
               WHEN p.status <> 'inactive' THEN NULL
@@ -146,19 +163,24 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
   if (!rows.length) return [];
 
   const today = rows[0].today;
-  const settings = await loadProgrammeSettings(db);
   const fortnight = addDays(today, -13);
-  const earliest = rows.reduce((min, row) => (row.level_since && row.level_since < min ? row.level_since : min), fortnight);
+  const earliest = rows.reduce((min, row) => [row.level_since, row.enrolled_on].reduce((m, d) => (d && d < m ? d : m), min), fortnight);
   const sessions = await heldSessions(db, earliest, today);
-  const attended = await attendanceBy(db, sessions.map((s) => s.id), participantId);
-  const [screeningItems, checked] = await Promise.all([loadScreeningItems(db), checkedItems(db, participantId)]);
+  const [attended, levelRules, excused, screeningItems, checked] = await Promise.all([
+    attendanceBy(db, sessions.map((s) => s.id), participantId),
+    loadLevelRules(db),
+    excusedDays(db, participantId),
+    loadScreeningItems(db),
+    checkedItems(db, participantId),
+  ]);
   const manager = canManage(user);
 
   return rows.map((row) => {
-    const { bank_account_enc, today: _today, card_code, was_paid_level: wasPaidLevel, ...rest } = row;
+    const { bank_account_enc, today: _today, card_code, ...rest } = row;
     const bankAccount = decryptSecret(bank_account_enc);
     const mine = attended.get(row.id) || new Set();
-    const recent = tally(sessions, mine, fortnight, today);
+    const away = excused.get(row.id) || [];
+    const recent = tally(sessions, mine, fortnight, today, away);
     const missing = registrationMissing({ ...row, bank_account: bankAccount });
     const screening = screeningStatus(screeningItems, checked.get(row.id) || new Set());
     const unverified = verificationMissing(missing, screening);
@@ -166,10 +188,10 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       level: row.current_level,
       since: row.level_since || today,
       today,
-      phaseWeeks: settings.phase_weeks,
-      percent: settings.attendance_percent,
+      ...phaseRule(levelRules, row.current_level),
       sessions,
       attended: mine,
+      excused: away,
     });
     const summary = {
       ...rest,
@@ -182,11 +204,11 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       screening,
       verification_missing: unverified,
       ...progress,
-      ready_level: readyLevel({
-        level: row.current_level, phaseReady: progress.ready_level, unverified, droppedBack: wasPaidLevel,
-      }),
+      ready_level: readyLevel({ level: row.current_level, phaseReady: progress.ready_level, unverified }),
       recent,
       not_attending: attendedNothing(recent),
+      // Since joining, or since their level began when that is recorded earlier.
+      overall: tally(sessions, mine, [row.enrolled_on, row.level_since, today].filter(Boolean).sort()[0], today, away),
     };
     if (manager) summary.bank_account = bankAccount;
     else {
@@ -198,13 +220,15 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
 
 /**
  * One participant's full record: the summary plus every session attended,
- * the sessions missed so far this phase, every level change, and each item
- * on the screening checklist with who verified it.
+ * the sessions missed so far this phase (not those they were excused from),
+ * every level change, each item on the screening checklist with who verified
+ * it, and their approved absences and medical exemptions (with the reason
+ * for officers only).
  */
 export async function loadParticipantRecord(db = pool, participantId, user = null) {
   const [summary] = await loadParticipantSummaries(db, { participantId, user });
   if (!summary) return null;
-  const [levels, attendance, phaseSessions, screening] = await Promise.all([
+  const [levels, attendance, phaseSessions, screening, absences] = await Promise.all([
     db.query(
       // Calendar days in Nauru: the UTC date of a morning change is the day before.
       `SELECT l.id, l.level, l.reason, l.notes, r.display_name AS changed_by,
@@ -218,7 +242,7 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
     ),
     db.query(
       `SELECT s.id AS session_id, s.held_on, s.points, pr.id AS programme_id, pr.name AS programme,
-              a.method, a.recorded_at, r.display_name AS recorded_by
+              a.method, a.recorded_at, r.display_name AS recorded_by, a.checked_out_at
          FROM public_health_attendance a
          JOIN public_health_sessions s ON s.id = a.session_id
          JOIN public_health_programmes pr ON pr.id = s.programme_id
@@ -238,14 +262,25 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
         ORDER BY i.created_at, i.name`,
       [participantId]
     ),
+    db.query(
+      `SELECT x.id, x.kind, x.starts_on, x.ends_on, x.reason, r.display_name AS approved_by, x.approved_at
+         FROM public_health_absences x
+         LEFT JOIN reviewers r ON r.id = x.approved_by
+        WHERE x.participant_id = $1
+        ORDER BY x.starts_on DESC, x.approved_at DESC`,
+      [participantId]
+    ),
   ]);
   const came = new Set(attendance.rows.map((row) => row.session_id));
+  const missed = phaseSessions.filter((s) => !came.has(s.id) && !excusedOn(absences.rows, s.held_on));
   return {
     ...summary,
     level_history: levels.rows,
     attendance: attendance.rows,
-    phase_missed: phaseSessions.filter((s) => !came.has(s.id)).map(({ id, held_on, programme }) => ({ session_id: id, held_on, programme })),
+    phase_missed: missed.map(({ id, held_on, programme }) => ({ session_id: id, held_on, programme })),
     screening_checks: screening.rows,
+    // A medical exemption's reason is for officers: others see only the days.
+    absences: canManage(user) ? absences.rows : absences.rows.map(({ reason: _reason, ...rest }) => rest),
   };
 }
 

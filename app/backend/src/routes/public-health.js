@@ -247,38 +247,40 @@ router.get('/tiers', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async 
   }
 });
 
+// A level's allowance, and the phase length and attendance share that make
+// someone at it ready for the next. LV0 is never paid.
 router.put(
   '/tiers/:code',
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
-  [param('code').isIn(PUBLIC_HEALTH_TIERS), body('monthly_amount').isFloat({ min: 0 })],
+  [
+    param('code').isIn(PUBLIC_HEALTH_TIERS),
+    body('monthly_amount').optional().isFloat({ min: 0 }).withMessage('The allowance cannot be negative.'),
+    body('phase_weeks').optional().isInt({ min: 1, max: 104 }).withMessage('A phase is 1 to 104 weeks.'),
+    body('attendance_percent').optional().isInt({ min: 1, max: 100 }).withMessage('Attendance needed is 1 to 100%.'),
+  ],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    try {
-      const { rows } = await pool.query(
-        `UPDATE public_health_tiers
-            SET monthly_amount = $1,
-                label = COALESCE($2, label),
-                updated_at = NOW()
-          WHERE code = $3
-          RETURNING *`,
-        [req.body.monthly_amount, req.body.label ?? null, req.params.code]
-      );
-      if (!rows.length) {
-        res.status(404).json({ message: 'Tier not found.' });
-        return;
-      }
-      await recordAudit({
-        actor: req.user,
-        action: 'public_health.tier.updated',
-        entityType: 'public_health_tier',
-        entityId: req.params.code,
-        after: rows[0],
-      });
-      res.json(rows[0]);
-    } catch (err) {
-      console.error('Failed to update public health tier', err);
-      res.status(500).json({ message: 'Failed to update tier.' });
+    const updates = collectUpdates(req.body, ['monthly_amount', 'phase_weeks', 'attendance_percent']);
+    for (const key of Object.keys(updates)) updates[key] = Number(updates[key]);
+    if (req.params.code === 'LV0' && updates.monthly_amount) throw new ServiceError(400, 'LV0 is not paid.');
+    const { rows: [before] } = await pool.query('SELECT * FROM public_health_tiers WHERE code = $1', [req.params.code]);
+    if (!before) throw notFound('Level not found.');
+    if (!Object.keys(updates).length) {
+      res.json(before);
+      return;
     }
+    const { clause, values } = buildUpdateAssignments(updates, 1);
+    const { rows: [after] } = await pool.query(
+      `UPDATE public_health_tiers SET ${clause}, updated_at = NOW() WHERE code = $1 RETURNING *`, [req.params.code, ...values]);
+    await recordAudit({
+      actor: req.user,
+      action: 'public_health.tier.updated',
+      entityType: 'public_health_tier',
+      entityId: req.params.code,
+      before: Object.fromEntries(Object.keys(updates).map((key) => [key, before[key]])),
+      after: Object.fromEntries(Object.keys(updates).map((key) => [key, after[key]])),
+    });
+    res.json(after);
   }
 );
 
@@ -292,8 +294,6 @@ router.put(
   requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
   [
     body('department_code').optional({ nullable: true, checkFalsy: true }).matches(/^\d{2}$/).withMessage('The department code is two digits.'),
-    body('phase_weeks').optional().isInt({ min: 1, max: 104 }).withMessage('A phase is 1 to 104 weeks.'),
-    body('attendance_percent').optional().isInt({ min: 1, max: 100 }).withMessage('Attendance needed is 1 to 100%.'),
     body('funding_account_reference').optional({ nullable: true }).isString().bail().trim()
       .matches(/^[ -~]{0,18}$/).withMessage('The funding account reference must use up to 18 standard characters.'),
     body('participant_target').optional().isInt({ min: 1, max: 100000 }).withMessage('Expected participants is 1 to 100000.'),
@@ -301,10 +301,10 @@ router.put(
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const before = await loadProgrammeSettings();
-    const updates = collectUpdates(req.body, ['department_code', 'phase_weeks', 'attendance_percent', 'funding_account_reference', 'participant_target']);
+    const updates = collectUpdates(req.body, ['department_code', 'funding_account_reference', 'participant_target']);
     if ('department_code' in updates) updates.department_code = updates.department_code ? String(updates.department_code).trim() : null;
     if ('funding_account_reference' in updates) updates.funding_account_reference ||= null;
-    for (const key of ['phase_weeks', 'attendance_percent', 'participant_target']) if (key in updates) updates[key] = Number(updates[key]);
+    if ('participant_target' in updates) updates.participant_target = Number(updates.participant_target);
     if (Object.keys(updates).length) {
       const { clause, values } = buildUpdateAssignments({ ...updates, updated_by: req.user.id }, 0);
       await pool.query(`UPDATE public_health_settings SET ${clause}, updated_at = NOW() WHERE id = TRUE`, values);

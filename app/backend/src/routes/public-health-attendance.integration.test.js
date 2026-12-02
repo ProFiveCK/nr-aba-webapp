@@ -29,8 +29,8 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     await pool.query('DELETE FROM public_health_sessions');
     await pool.query('DELETE FROM public_health_programmes');
     await pool.query('DELETE FROM public_health_participants');
-    await pool.query('UPDATE public_health_tiers SET monthly_amount = 0');
-    await pool.query('UPDATE public_health_settings SET department_code = NULL, phase_weeks = 12, attendance_percent = 100 WHERE id = TRUE');
+    await pool.query('UPDATE public_health_tiers SET monthly_amount = 0, phase_weeks = 12, attendance_percent = 100');
+    await pool.query('UPDATE public_health_settings SET department_code = NULL WHERE id = TRUE');
     await pool.query("DELETE FROM batch_reviews WHERE batch_id IN (SELECT batch_id FROM batch_archives WHERE workflow_type = 'public_health')");
     await pool.query("DELETE FROM batch_archives WHERE workflow_type = 'public_health'");
   }
@@ -112,15 +112,111 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal(first.json.participant.full_name, 'Mere Scan');
     assert.equal(first.json.participant.phase.attended, 1);
     assert.equal('bank_account' in first.json.participant, false);
-    assert.equal(first.json.session.attended, 1);
-    assert.equal(first.json.session.attendance[0].method, 'scan');
+    assert.equal(first.json.attended, 1);
+    assert.equal(first.json.entry.method, 'scan');
+    assert.equal('session' in first.json, false, 'the reply leaves the register out');
     assert.ok(await lastAudit(pool, 'public_health.attendance.recorded', p.id));
 
     const again = await scan(session.id, p.card.toLowerCase().replace(/-/g, ' '));
     assert.equal(again.status, 200);
     assert.equal(again.json.result, 'already');
     assert.ok(again.json.recorded_at);
-    assert.equal(again.json.session.attended, 1);
+    assert.equal(again.json.attended, 1);
+  });
+
+  test('the door gets a light list of who can be checked in, with their cards', async () => {
+    const [here, gone] = [await addParticipant({ full_name: 'At The Door' }), await addParticipant({ full_name: 'Not Here' })];
+    await pool.query("UPDATE public_health_participants SET status = 'inactive' WHERE id = $1", [gone.id]);
+    const list = await staffCall('GET', '/check-in/participants');
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.json.map((p) => p.full_name), ['At The Door']);
+    assert.deepEqual(Object.keys(list.json[0]).sort(), ['card', 'current_level', 'department_label', 'external_ref', 'full_name', 'id',
+      'participant_code', 'participant_no', 'phone', 'status', 'village', 'workplace']);
+    assert.equal(list.json[0].card, here.card);
+  });
+
+  test('every device keeps up with the register from what changed since it last asked', async () => {
+    const [a, b] = [await addParticipant({ full_name: 'First Door' }), await addParticipant({ full_name: 'Second Door' })];
+    const session = await openSession((await addProgramme()).id);
+    await scan(session.id, a.card);
+    const first = await staffCall('GET', `/sessions/${session.id}/changes?since=${encodeURIComponent(new Date(Date.now() - 60000).toISOString())}`);
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.deepEqual([first.json.attended, first.json.checked_out, first.json.attendance.map((r) => r.full_name)], [1, 0, ['First Door']]);
+    await scan(session.id, b.card, officerCall);
+    const next = await staffCall('GET', `/sessions/${session.id}/changes?since=${encodeURIComponent(new Date(first.json.now).toISOString())}`);
+    assert.deepEqual([next.json.attended, next.json.attendance.map((r) => r.full_name)], [2, ['Second Door']]);
+    assert.equal((await staffCall('GET', `/sessions/${session.id}/changes`)).status, 422);
+    assert.equal((await staffCall('GET', `/sessions/${randomUUID()}/changes?since=${encodeURIComponent(first.json.now)}`)).status, 404);
+  });
+
+  test('a scan kept on a phone while offline is recorded at the time it was made, if that was on the session day', async () => {
+    const [early, odd] = [await addParticipant({ full_name: 'Offline Early' }), await addParticipant({ full_name: 'Offline Odd' })];
+    const session = await openSession((await addProgramme()).id);
+    const { rows: [{ at }] } = await pool.query("SELECT GREATEST(NOW() - interval '10 minutes', ((NOW() AT TIME ZONE 'Pacific/Nauru')::date::timestamp AT TIME ZONE 'Pacific/Nauru')) AS at");
+    const kept = await staffCall('POST', `/sessions/${session.id}/attendance`, { card: early.card, scanned_at: at.toISOString() });
+    assert.equal(kept.status, 201, JSON.stringify(kept.json));
+    assert.equal(new Date(kept.json.entry.recorded_at).getTime(), at.getTime());
+    assert.deepEqual((await lastAudit(pool, 'public_health.attendance.recorded', early.id)).metadata, { source: 'offline' });
+    const future = await staffCall('POST', `/sessions/${session.id}/attendance`, { card: odd.card, scanned_at: '2999-01-01T00:00:00Z' });
+    assert.ok(new Date(future.json.entry.recorded_at) <= new Date(), 'a time that cannot be right becomes now');
+  });
+
+  test('a programme can use check-out: the next scan checks someone out', async () => {
+    const plain = await openSession((await addProgramme('Stretch class')).id);
+    assert.equal(plain.checkout, false);
+    const walking = await addProgramme('Long walk', { checkout: true });
+    assert.equal(walking.checkout, true);
+    const [walker, other] = [await addParticipant({ full_name: 'Walker' }), await addParticipant({ full_name: 'Other Walker' })];
+    await levelSince(walker.id, 3);
+    const session = await openSession(walking.id);
+    assert.equal(session.checkout, true);
+    assert.equal((await scan(session.id, walker.card)).json.result, 'recorded');
+    assert.equal((await summaryOf(walker.id)).phase.attended, 1, 'attendance counts at check-in');
+    await scan(session.id, other.card);
+
+    const out = await byName(session.id, walker.id);
+    assert.equal(out.json.result, 'checked_out');
+    assert.ok(out.json.entry.checked_out_at);
+    assert.deepEqual([out.json.attended, out.json.checked_out], [2, 1]);
+    assert.ok(await lastAudit(pool, 'public_health.attendance.checked_out', walker.id));
+    assert.equal((await scan(session.id, walker.card)).json.result, 'already');
+
+    // Changing the programme changes only sessions opened after.
+    const changed = await officerCall('PATCH', `/programmes/${walking.id}`, { checkout: false });
+    assert.equal(changed.json.checkout, false);
+    assert.equal((await staffCall('GET', `/sessions/${session.id}`)).json.checkout, true);
+  });
+
+  test('officers record approved absences and medical exemptions; sessions missed inside them count neither for nor against level progress', async () => {
+    await pool.query("UPDATE public_health_tiers SET monthly_amount = 100 WHERE code = 'LV1'");
+    const away = await addParticipant({ full_name: 'Away Sick' });
+    const there = await addParticipant({ full_name: 'Always Here' });
+    await levelSince(away.id, 10);
+    const session = await openSession((await addProgramme()).id, await daysAgo(3));
+    await byName(session.id, there.id);
+    assert.deepEqual(((s) => [s.phase.held, s.phase.on_track, s.not_attending])(await summaryOf(away.id)), [1, false, true]);
+
+    const absence = { kind: 'medical', starts_on: await daysAgo(5), ends_on: await daysAgo(1), reason: 'Doctor\'s certificate' };
+    assert.equal((await staffCall('POST', `/participants/${away.id}/absences`, absence)).status, 403);
+    assert.equal((await officerCall('POST', `/participants/${away.id}/absences`, { ...absence, kind: 'holiday' })).status, 422);
+    assert.equal((await officerCall('POST', `/participants/${away.id}/absences`, { ...absence, ends_on: await daysAgo(6) })).status, 400);
+    assert.equal((await officerCall('POST', `/participants/${randomUUID()}/absences`, absence)).status, 404);
+    const saved = await officerCall('POST', `/participants/${away.id}/absences`, absence);
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+    assert.deepEqual(saved.json.absences.map((a) => [a.kind, a.reason, a.approved_by]), [['medical', 'Doctor\'s certificate', 'ffd-officer@test']]);
+    assert.deepEqual([saved.json.phase.held, saved.json.phase.excused, saved.json.phase.on_track, saved.json.not_attending], [0, 1, true, false]);
+    assert.deepEqual(saved.json.phase_missed, []);
+    assert.equal('reason' in (await staffCall('GET', `/participants/${away.id}`)).json.absences[0], false, 'the reason is for officers');
+    assert.deepEqual((await lastAudit(pool, 'public_health.absence.recorded', away.id)).after.reason, 'Doctor\'s certificate');
+
+    const period = (await officerCall('POST', '/pay-periods', { paid_date: today })).json;
+    const entries = (await officerCall('GET', `/pay-periods/${period.id}`)).json.entries;
+    assert.deepEqual(entries.map((e) => [e.full_name, e.active]).sort(), [['Always Here', true], ['Away Sick', false]], 'pay is unchanged');
+
+    const removed = await officerCall('DELETE', `/participants/${away.id}/absences/${saved.json.absences[0].id}`);
+    assert.deepEqual([removed.json.absences, removed.json.phase.held], [[], 1]);
+    assert.ok(await lastAudit(pool, 'public_health.absence.removed', away.id));
+    assert.equal((await officerCall('DELETE', `/participants/${away.id}/absences/${saved.json.absences[0].id}`)).status, 404);
   });
 
   test('concurrent participant deletion and check-in preserve whichever write commits first', async () => {
@@ -281,7 +377,7 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
   });
 
   test('attending every session of a completed phase makes a participant ready to move up', async () => {
-    await officerCall('PUT', '/settings', { phase_weeks: 1, attendance_percent: 100 });
+    await officerCall('PUT', '/tiers/LV1', { phase_weeks: 1 });
     const walking = await addProgramme('Walking group');
     const cooking = await addProgramme('Cooking class');
     const ana = await addParticipant({ full_name: 'Ana Every' });
@@ -299,6 +395,7 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
 
     let annie = await summaryOf(ana.id);
     assert.equal(annie.phase.number, 3);
+    assert.deepEqual([annie.overall.earned, annie.overall.available], [2, 2], 'points since joining, of those on offer');
     assert.deepEqual(annie.completed_phases.map((p) => [p.held, p.attended, p.met]), [[2, 2, true], [0, 0, false]]);
     assert.equal(annie.ready_level, 'LV2');
     assert.equal((await summaryOf(ben.id)).ready_level, null, 'one of two sessions is not every session');
@@ -478,20 +575,31 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal(record.level_history.length, 2);
   });
 
-  test('the officer sets the department code and the moving-up rule; staff cannot', async () => {
-    assert.deepEqual(
-      (({ department_code, phase_weeks, attendance_percent }) => [department_code, phase_weeks, attendance_percent])((await officerCall('GET', '/settings')).json),
-      [null, 12, 100]
-    );
+  test('the officer sets the department code; staff cannot', async () => {
+    assert.equal((await officerCall('GET', '/settings')).json.department_code, null);
     assert.equal((await officerCall('PUT', '/settings', { department_code: '7' })).status, 422);
-    assert.equal((await officerCall('PUT', '/settings', { phase_weeks: 0 })).status, 422);
-    assert.equal((await officerCall('PUT', '/settings', { attendance_percent: 101 })).status, 422);
-    const saved = await officerCall('PUT', '/settings', { department_code: '42', phase_weeks: 8 });
-    assert.deepEqual([saved.json.department_code, saved.json.phase_weeks, saved.json.attendance_percent], ['42', 8, 100]);
+    const saved = await officerCall('PUT', '/settings', { department_code: '42' });
+    assert.equal(saved.json.department_code, '42');
     const audit = await lastAudit(pool, 'public_health.settings.updated', 'programme');
-    assert.deepEqual(audit.after, { department_code: '42', phase_weeks: 8 });
+    assert.deepEqual(audit.after, { department_code: '42' });
     assert.equal((await staffCall('PUT', '/settings', { department_code: '11' })).status, 403);
     assert.equal((await officerCall('PUT', '/settings', { department_code: '' })).json.department_code, null, 'clearing it');
+  });
+
+  test('each level has its own phase length and attendance share, set by officers', async () => {
+    const tiers = (await officerCall('GET', '/tiers')).json;
+    assert.deepEqual(tiers.map((t) => [t.code, t.phase_weeks, t.attendance_percent]), [['LV0', 12, 100], ['LV1', 12, 100], ['LV2', 12, 100], ['LV3', 12, 100]]);
+    assert.equal((await officerCall('PUT', '/tiers/LV2', { phase_weeks: 0 })).status, 422);
+    assert.equal((await officerCall('PUT', '/tiers/LV2', { attendance_percent: 101 })).status, 422);
+    assert.equal((await officerCall('PUT', '/tiers/LV0', { monthly_amount: 5 })).status, 400);
+    assert.equal((await staffCall('PUT', '/tiers/LV2', { phase_weeks: 6 })).status, 403);
+    const saved = await officerCall('PUT', '/tiers/LV2', { phase_weeks: 6, attendance_percent: 80 });
+    assert.deepEqual([saved.json.phase_weeks, saved.json.attendance_percent, Number(saved.json.monthly_amount)], [6, 80, 0]);
+    assert.deepEqual((await lastAudit(pool, 'public_health.tier.updated', 'LV2')).after, { phase_weeks: 6, attendance_percent: 80 });
+    const p = await addParticipant({ full_name: 'Second Level', level: 'LV2' });
+    await levelSince(p.id, 50);
+    const summary = await summaryOf(p.id);
+    assert.deepEqual([summary.phase.number, summary.phase.percent], [2, 80], 'a 6-week phase at LV2');
   });
 
   test('the programme funding reference is editable only by officers and must fit the debit line', async () => {
@@ -583,7 +691,7 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
       const session = await openSession((await addProgramme()).id);
       const scanned = await scan(session.id, b.card);
       assert.equal(scanned.json.participant.participant_code, b.participant_code);
-      assert.equal(scanned.json.session.attendance[0].participant_code, b.participant_code);
+      assert.equal(scanned.json.entry.participant_code, b.participant_code);
     });
 
     test('a department comes from Department Heads, by choice or by code on import', async () => {

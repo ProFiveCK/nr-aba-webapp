@@ -1,6 +1,7 @@
 /**
- * Fit for Duty rules, in one place: which sessions count, when a participant
- * has done enough at their level to move up, who a pay run leaves out by
+ * Fit for Duty rules, in one place: which sessions count (and which days an
+ * absence excuses), when a participant has done enough at their level to move
+ * up, who a pay run leaves out by
  * default, what a card code looks like, when bank details are good enough
  * to pay, what a complete registration needs, when screening is done, and
  * which registrations look like the same person.
@@ -105,21 +106,31 @@ export function normaliseTemporaryPassword(text) {
 
 // ===== Attendance =====
 
+/** Whether an approved absence or medical exemption (`{ starts_on, ends_on }`) covers `date`. */
+export const excusedOn = (excused, date) => excused.some((range) => range.starts_on <= date && date <= range.ends_on);
+
 /**
  * What a participant attended between two dates, inclusive.
  *
  * `sessions` are the sessions that count: ones somebody attended (a session
  * opened by mistake, with nobody in it, never counts against anyone), as
  * `{ id, held_on, points }`. `attended` is the set of session ids this
- * participant attended.
+ * participant attended. A session they missed on a day covered by one of
+ * their approved absences or medical exemptions (`excused`) counts neither
+ * for nor against them; one they came to anyway still counts.
  */
-export function tally(sessions, attended, from, to) {
-  const result = { held: 0, attended: 0, available: 0, earned: 0 };
+export function tally(sessions, attended, from, to, excused = []) {
+  const result = { held: 0, attended: 0, available: 0, earned: 0, excused: 0 };
   for (const session of sessions) {
     if (session.held_on < from || session.held_on > to) continue;
+    const came = attended.has(session.id);
+    if (!came && excusedOn(excused, session.held_on)) {
+      result.excused += 1;
+      continue;
+    }
     result.held += 1;
     result.available += session.points;
-    if (attended.has(session.id)) {
+    if (came) {
       result.attended += 1;
       result.earned += session.points;
     }
@@ -135,6 +146,20 @@ export function phaseMet(t, percent) {
   return t.available > 0 && t.earned * 100 >= t.available * percent;
 }
 
+/** The points still to earn to reach `percent` of the points on offer so far. */
+export function pointsNeeded(t, percent) {
+  return Math.max(0, Math.ceil((t.available * percent) / 100) - t.earned);
+}
+
+/**
+ * The phase length and attendance share for `level`, from the levels as set
+ * in Settings (`tiers`, with `code`, `phase_weeks`, `attendance_percent`).
+ */
+export function phaseRule(tiers, level) {
+  const tier = tiers.find((t) => t.code === level);
+  return { phaseWeeks: tier?.phase_weeks ?? 12, percent: tier?.attendance_percent ?? 100 };
+}
+
 /**
  * Where a participant stands at their level.
  *
@@ -142,9 +167,11 @@ export function phaseMet(t, percent) {
  * they reached it. A completed phase in which they earned `percent` of the
  * points on offer (100 = every session of every programme) makes them ready
  * for the next level. An officer still confirms the move, because it changes
- * pay; moving them starts the phases again.
+ * pay; moving them starts the phases again. Each level has its own phase
+ * length and share (phaseRule). Days they were excused (`excused`) count
+ * neither for nor against them.
  */
-export function levelProgress({ level, since, today, phaseWeeks, percent, sessions, attended }) {
+export function levelProgress({ level, since, today, phaseWeeks, percent, sessions, attended, excused = [] }) {
   const length = phaseWeeks * 7;
   const number = Math.floor(Math.max(0, dayNumber(today) - dayNumber(since)) / length) + 1;
   const phaseAt = (n) => {
@@ -154,15 +181,15 @@ export function levelProgress({ level, since, today, phaseWeeks, percent, sessio
   const completed = [];
   for (let n = 1; n < number; n += 1) {
     const phase = phaseAt(n);
-    const t = tally(sessions, attended, phase.start, phase.end);
+    const t = tally(sessions, attended, phase.start, phase.end, excused);
     completed.push({ ...phase, ...t, met: phaseMet(t, percent) });
   }
   const current = phaseAt(number);
-  const sofar = tally(sessions, attended, current.start, today);
+  const sofar = tally(sessions, attended, current.start, today, excused);
   const next = nextLevel(level);
   const met = completed.find((phase) => phase.met) ?? null;
   return {
-    phase: { ...current, ...sofar, on_track: sofar.held === 0 || phaseMet(sofar, percent) },
+    phase: { ...current, ...sofar, percent, needed: pointsNeeded(sofar, percent), on_track: sofar.held === 0 || phaseMet(sofar, percent) },
     completed_phases: completed,
     ready_level: next && met ? next : null,
   };
@@ -310,13 +337,10 @@ export function verificationMissing(missingDetails, screening) {
 }
 
 /**
- * The level a participant is ready to move up to. At LV0 they must be
- * verified first; then someone new is ready for LV1, and someone who dropped
- * back to LV0 must also complete a phase again. Above LV0, a completed phase
- * (`phaseReady`, from levelProgress) is enough.
+ * The level a participant is ready to move up to. At LV0, LV1 once verified.
+ * Above LV0, a completed phase (`phaseReady`, from levelProgress) is enough.
  */
-export function readyLevel({ level, phaseReady, unverified, droppedBack }) {
+export function readyLevel({ level, phaseReady, unverified }) {
   if (level !== 'LV0') return phaseReady;
-  if (unverified.length) return null;
-  return droppedBack ? phaseReady : 'LV1';
+  return unverified.length ? null : 'LV1';
 }

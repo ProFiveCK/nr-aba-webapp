@@ -66,7 +66,8 @@ export function ProgrammeDetail() {
               {!programme.active && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">Ended</span>}
             </div>
             <p className="mt-1 text-sm text-gray-600">
-              {[programme.schedule, programme.location, `${programme.points} point${programme.points === 1 ? '' : 's'} per session`].filter(Boolean).join(' · ')}
+              {[programme.schedule, programme.location, `${programme.points} point${programme.points === 1 ? '' : 's'} per session`,
+                programme.checkout ? 'Check-out' : null].filter(Boolean).join(' · ')}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

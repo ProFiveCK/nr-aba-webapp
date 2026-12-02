@@ -6,6 +6,9 @@ export interface PublicHealthTier {
   label: string;
   /** Paid once per pay run (fortnightly). The column predates that wording. */
   monthly_amount: number;
+  /** A completed phase of this many weeks with this share of the points on offer earns the next level. */
+  phase_weeks: number;
+  attendance_percent: number;
   sort_order: number;
   description?: string;
 }
@@ -18,6 +21,8 @@ export interface PublicHealthProgramme {
   location: string | null;
   /** Points one attendance earns. */
   points: number;
+  /** Whether people check out as well as in. */
+  checkout: boolean;
   active: boolean;
   /** Sessions somebody attended. */
   sessions_held: number;
@@ -39,6 +44,7 @@ export interface PublicHealthAttendee {
   method: 'scan' | 'name';
   recorded_at: string;
   recorded_by: string | null;
+  checked_out_at: string | null;
 }
 
 export interface PublicHealthSession {
@@ -49,7 +55,10 @@ export interface PublicHealthSession {
   schedule: string | null;
   held_on: string;
   points: number;
+  /** Kept from the programme when the session opened. */
+  checkout: boolean;
   attended: number;
+  checked_out: number;
   opened_by: string | null;
   created_at: string;
   /** Present on a single session. */
@@ -63,6 +72,8 @@ export interface AttendanceTally {
   /** Points on offer and points earned. */
   available: number;
   earned: number;
+  /** Sessions missed on days of an approved absence or medical exemption: not counted. */
+  excused: number;
 }
 
 export interface PublicHealthPhase extends AttendanceTally {
@@ -74,6 +85,10 @@ export interface PublicHealthPhase extends AttendanceTally {
 export interface PublicHealthCurrentPhase extends PublicHealthPhase {
   /** Nothing missed that the rule needs, so far. */
   on_track: boolean;
+  /** The share of points on offer this level needs. */
+  percent: number;
+  /** Points still to earn to reach that share of the points on offer so far. */
+  needed: number;
 }
 
 export interface PublicHealthCompletedPhase extends PublicHealthPhase {
@@ -134,9 +149,16 @@ export interface PublicHealthParticipant {
   /** The last 14 days. */
   recent: AttendanceTally;
   not_attending: boolean;
+  /** Since joining. */
+  overall: AttendanceTally;
   created_at: string;
   updated_at: string;
 }
+
+/** Someone who can be checked in, as every device at the door has them. */
+export type PublicHealthPersonAtDoor = Pick<PublicHealthParticipant,
+  'id' | 'participant_no' | 'participant_code' | 'full_name' | 'village' | 'department_label' | 'external_ref' | 'workplace' | 'phone'
+  | 'card' | 'current_level' | 'status'>;
 
 export interface PublicHealthAttendanceMark {
   session_id: string;
@@ -147,6 +169,18 @@ export interface PublicHealthAttendanceMark {
   method: 'scan' | 'name';
   recorded_at: string;
   recorded_by: string | null;
+  checked_out_at: string | null;
+}
+
+/** An approved absence or medical exemption, approved by the officer who recorded it. */
+export interface PublicHealthAbsence {
+  id: string;
+  kind: 'absence' | 'medical';
+  starts_on: string;
+  ends_on: string;
+  reason: string;
+  approved_by: string | null;
+  approved_at: string;
 }
 
 export interface PublicHealthLevelChange {
@@ -167,6 +201,7 @@ export interface PublicHealthParticipantRecord extends PublicHealthParticipant {
   phase_missed: { session_id: string; held_on: string; programme: string }[];
   /** Every item on the current screening checklist, in order. */
   screening_checks: PublicHealthScreeningCheck[];
+  absences: PublicHealthAbsence[];
 }
 
 /** A participant listed as a possible duplicate. */
@@ -212,12 +247,23 @@ export interface PublicHealthScreeningItem {
   name: string;
 }
 
-/** What the door sees after a scan. */
+/** What the door sees after a scan: this person's line on the register and the counts, not the whole register. */
 export interface PublicHealthScanResult {
-  result: 'recorded' | 'already';
+  result: 'recorded' | 'already' | 'checked_out';
+  /** When they came in, if before this scan. */
   recorded_at: string | null;
   participant: Pick<PublicHealthParticipant, 'id' | 'full_name' | 'participant_code' | 'department_label' | 'village' | 'current_level' | 'card' | 'phase' | 'ready_level'>;
-  session: PublicHealthSession;
+  entry: PublicHealthAttendee | null;
+  attended: number;
+  checked_out: number;
+}
+
+/** What changed on a register since a device last asked. */
+export interface PublicHealthRegisterChanges {
+  now: string;
+  attended: number;
+  checked_out: number;
+  attendance: PublicHealthAttendee[];
 }
 
 export interface PublicHealthPayPeriod {
@@ -261,9 +307,6 @@ export interface PublicHealthPeriodEntry {
 export interface PublicHealthSettings {
   /** Files every pay run's ABA. */
   department_code: string | null;
-  /** A completed phase with this share of the points on offer earns the next level. */
-  phase_weeks: number;
-  attendance_percent: number;
   funding_account_reference: string | null;
   /** How many people the programme expects; the dashboard counts registrations against it. */
   participant_target: number;

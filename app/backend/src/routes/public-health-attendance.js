@@ -1,6 +1,7 @@
 /**
- * Fit for Duty attendance: programmes, the sessions they hold, who came, the
- * participant cards scanned at the door, and the single participant record.
+ * Fit for Duty attendance: programmes, the sessions they hold, who came (and
+ * left, where a programme needs check-out), the participant cards scanned at
+ * the door, approved absences, and the single participant record.
  *
  * Mounted inside the public-health router. Attendance staff (assess) scan
  * cards and keep registers; officers (manage) also set up programmes and
@@ -15,7 +16,7 @@ import { ServiceError, badRequest, notFound } from '../lib/serviceError.js';
 import { requirePermission } from '../services/authService.js';
 import { recordAudit } from '../services/auditService.js';
 import { PERMISSIONS } from '../config.js';
-import { cardLabel, newCardCode, participantCode, readCardCode } from '../lib/fitForDutyRules.js';
+import { cardLabel, departmentLabel, newCardCode, participantCode, readCardCode } from '../lib/fitForDutyRules.js';
 import { loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
 
 const router = express.Router();
@@ -60,14 +61,15 @@ const programmeValidators = (creating) => [
   body('schedule').optional({ nullable: true }).isString().isLength({ max: 80 }),
   body('location').optional({ nullable: true }).isString().isLength({ max: 80 }),
   body('points').optional().isInt({ min: 1, max: 10 }).withMessage('Points are 1 to 10.'),
+  body('checkout').optional().isBoolean(),
   body('active').optional().isBoolean(),
 ];
 
 function programmeFields(source) {
-  const fields = collectUpdates(source, ['name', 'schedule', 'location', 'points', 'active']);
+  const fields = collectUpdates(source, ['name', 'schedule', 'location', 'points', 'checkout', 'active']);
   for (const key of ['name', 'schedule', 'location']) if (key in fields) fields[key] = cleanText(fields[key]);
   if ('points' in fields) fields.points = Number(fields.points);
-  if ('active' in fields) fields.active = fields.active === true || fields.active === 'true';
+  for (const key of ['checkout', 'active']) if (key in fields) fields[key] = fields[key] === true || fields[key] === 'true';
   return fields;
 }
 
@@ -122,20 +124,48 @@ router.patch('/programmes/:id', MANAGE, [param('id').isUUID(), ...programmeValid
 
 // ===== Sessions =====
 
+// Who can be checked in, as a register needs them for finding people by name
+// and knowing a card without a signal: active participants, nothing about
+// their attendance or pay. Light enough for every phone at the door.
+router.get('/check-in/participants', STAFF, async (_req, res) => {
+  const { rows } = await pool.query(
+    `SELECT p.id, p.participant_no, p.full_name, p.village, p.external_ref, p.workplace, p.phone, p.card_code, p.status,
+            dp.department_code, dp.division_code, dp.name AS department_name,
+            COALESCE((SELECT level FROM public_health_participant_levels l
+                       WHERE l.participant_id = p.id AND l.effective_to IS NULL
+                       ORDER BY l.effective_from DESC LIMIT 1), 'LV1') AS current_level
+       FROM public_health_participants p
+       LEFT JOIN department_profiles dp ON dp.id = p.department_profile_id
+      WHERE p.status = 'active'
+      ORDER BY p.full_name`
+  );
+  res.json(rows.map(({ card_code: code, department_code: department, division_code: division, department_name: name, ...row }) => ({
+    ...row,
+    participant_code: participantCode(row.participant_no),
+    card: cardLabel(code),
+    department_label: departmentLabel(department, division, name),
+  })));
+});
+
+const COUNTS_SQL = (session) => `
+  (SELECT count(*)::int FROM public_health_attendance a WHERE a.session_id = ${session}) AS attended,
+  (SELECT count(a.checked_out_at)::int FROM public_health_attendance a WHERE a.session_id = ${session}) AS checked_out`;
+
 const SESSION_SQL = `
-  SELECT s.id, s.programme_id, s.held_on, s.points, s.created_at,
+  SELECT s.id, s.programme_id, s.held_on, s.points, s.checkout, s.created_at,
          pr.name AS programme, pr.location, pr.schedule,
-         r.display_name AS opened_by,
-         (SELECT count(*)::int FROM public_health_attendance a WHERE a.session_id = s.id) AS attended
+         r.display_name AS opened_by, ${COUNTS_SQL('s.id')}
     FROM public_health_sessions s
     JOIN public_health_programmes pr ON pr.id = s.programme_id
     LEFT JOIN reviewers r ON r.id = s.created_by`;
 
-async function getSession(id, db = pool) {
-  const { rows: [session] } = await db.query(`${SESSION_SQL} WHERE s.id = $1`, [id]);
-  if (!session) return null;
-  const { rows: attendance } = await db.query(
-    `SELECT a.participant_id, a.method, a.recorded_at, r.display_name AS recorded_by,
+/**
+ * A session's register, latest first; with `since`, only the people who came
+ * or left from then on; with `participantId`, only that person.
+ */
+async function registerRows(db, sessionId, { since = null, participantId = null } = {}) {
+  const { rows } = await db.query(
+    `SELECT a.participant_id, a.method, a.recorded_at, r.display_name AS recorded_by, a.checked_out_at,
             p.full_name, p.participant_no, p.external_ref, p.village, p.status,
             COALESCE((SELECT level FROM public_health_participant_levels l
                        WHERE l.participant_id = p.id AND l.effective_to IS NULL
@@ -144,13 +174,18 @@ async function getSession(id, db = pool) {
        JOIN public_health_participants p ON p.id = a.participant_id
        LEFT JOIN reviewers r ON r.id = a.recorded_by
       WHERE a.session_id = $1
+        AND ($2::timestamptz IS NULL OR a.recorded_at >= $2 OR a.checked_out_at >= $2)
+        AND ($3::uuid IS NULL OR a.participant_id = $3)
       ORDER BY a.recorded_at DESC`,
-    [id]
+    [sessionId, since, participantId]
   );
-  return {
-    ...session,
-    attendance: attendance.map(({ participant_no: number, ...row }) => ({ ...row, participant_code: participantCode(number) })),
-  };
+  return rows.map(({ participant_no: number, ...row }) => ({ ...row, participant_code: participantCode(number) }));
+}
+
+async function getSession(id, db = pool) {
+  const { rows: [session] } = await db.query(`${SESSION_SQL} WHERE s.id = $1`, [id]);
+  if (!session) return null;
+  return { ...session, attendance: await registerRows(db, id) };
 }
 
 router.get(
@@ -181,7 +216,7 @@ router.post(
     if (!handleValidation(req, res)) return;
     const id = await withTransaction(pool, async (client) => {
       const { rows: [programme] } = await client.query(
-        `SELECT id, points, active, ${TODAY_SQL} AS today FROM public_health_programmes WHERE id = $1`, [req.body.programme_id]);
+        `SELECT id, points, checkout, active, ${TODAY_SQL} AS today FROM public_health_programmes WHERE id = $1`, [req.body.programme_id]);
       if (!programme) throw notFound('Programme not found.');
       const heldOn = req.body.held_on ? String(req.body.held_on).slice(0, 10) : programme.today;
       if (heldOn > programme.today) throw badRequest('A session cannot be in the future.');
@@ -190,10 +225,10 @@ router.post(
       if (existing) return existing.id;
       if (!programme.active) throw badRequest('This programme is no longer running.');
       const { rows: [created] } = await client.query(
-        `INSERT INTO public_health_sessions (programme_id, held_on, points, created_by) VALUES ($1, $2, $3, $4)
+        `INSERT INTO public_health_sessions (programme_id, held_on, points, checkout, created_by) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (programme_id, held_on) DO UPDATE SET programme_id = EXCLUDED.programme_id
          RETURNING id`,
-        [programme.id, heldOn, programme.points, req.user.id]
+        [programme.id, heldOn, programme.points, programme.checkout, req.user.id]
       );
       return created.id;
     });
@@ -207,6 +242,22 @@ router.get('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
   if (!session) throw notFound('Session not found.');
   res.json(session);
 });
+
+// What changed on a register since `since`, for every device at the door to
+// keep its count and list current without fetching the whole register. The
+// counts let a device spot what this misses (someone taken off, or a scan
+// sent later from a phone that was offline) and fetch the whole register.
+router.get(
+  '/sessions/:id/changes',
+  STAFF,
+  [param('id').isUUID(), query('since').isISO8601().withMessage('Give a time.')],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const { rows: [counts] } = await pool.query(`SELECT NOW() AS now, ${COUNTS_SQL('s.id')} FROM public_health_sessions s WHERE s.id = $1`, [req.params.id]);
+    if (!counts) throw notFound('Session not found.');
+    res.json({ ...counts, attendance: await registerRows(pool, req.params.id, { since: req.query.since }) });
+  }
+);
 
 // Only an empty session can go: one with attendance is part of people's pay.
 router.delete('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
@@ -227,29 +278,41 @@ function scanPayload(summary) {
   return { id, full_name, participant_code, department_label, village, current_level, card, phase, ready_level };
 }
 
-function auditAttendance(actor, session, participantId, method, { client, source } = {}) {
+function auditAttendance(actor, session, participantId, method, { client, source, action = 'public_health.attendance.recorded' } = {}) {
   return recordAudit({
-    client, actor, action: 'public_health.attendance.recorded',
+    client, actor, action,
     entityType: 'public_health_participant', entityId: participantId,
     after: { session_id: session.id, programme: session.programme, held_on: session.held_on, method },
     metadata: source ? { source } : undefined,
   });
 }
 
-// Records one person at a session, from their card or by name. Scanning the
-// same card twice is not an error: the reply says they were already in.
+// Records one person at a session, from their card or by name. At a session
+// with check-out, the next scan checks them out. Scanning again is not an error: the reply says where they
+// stand. A scan kept on a phone while it was offline comes with the time it
+// was made (`scanned_at`), used when it falls on the session's day.
+// The reply carries only this person's line and the counts, not the register.
 router.post(
   '/sessions/:id/attendance',
   STAFF,
-  [param('id').isUUID(), body('card').optional().isString().isLength({ max: 60 }), body('participant_id').optional().isUUID()],
+  [
+    param('id').isUUID(),
+    body('card').optional().isString().isLength({ max: 60 }),
+    body('participant_id').optional().isUUID(),
+    body('scanned_at').optional().isISO8601().withMessage('Give the time of the scan.'),
+  ],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const byCard = req.body.card !== undefined;
+    const method = byCard ? 'scan' : 'name';
     if (!byCard && !req.body.participant_id) throw badRequest('Scan a card or choose a participant.');
     const outcome = await withTransaction(pool, async (client) => {
       const { rows: [session] } = await client.query(
-        `SELECT s.id, s.held_on, pr.name AS programme FROM public_health_sessions s
-           JOIN public_health_programmes pr ON pr.id = s.programme_id WHERE s.id = $1`, [req.params.id]);
+        `SELECT s.id, s.held_on, s.checkout, pr.name AS programme,
+                COALESCE(CASE WHEN $2::timestamptz BETWEEN (s.held_on::timestamp AT TIME ZONE 'Pacific/Nauru') AND NOW()
+                              THEN $2::timestamptz END, NOW()) AS at
+           FROM public_health_sessions s
+           JOIN public_health_programmes pr ON pr.id = s.programme_id WHERE s.id = $1`, [req.params.id, req.body.scanned_at ?? null]);
       if (!session) throw notFound('Session not found.');
       let participant;
       if (byCard) {
@@ -263,26 +326,38 @@ router.post(
       }
       if (participant.status !== 'active') throw badRequest(`${participant.full_name} is inactive.`);
       const { rows: [mark] } = await client.query(
-        `INSERT INTO public_health_attendance (session_id, participant_id, method, recorded_by)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (session_id, participant_id) DO NOTHING
+        `INSERT INTO public_health_attendance (session_id, participant_id, method, recorded_by, recorded_at)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (session_id, participant_id) DO NOTHING
          RETURNING recorded_at`,
-        [session.id, participant.id, byCard ? 'scan' : 'name', req.user.id]
+        [session.id, participant.id, method, req.user.id, session.at]
       );
-      if (mark) return { session, participant, recorded: true };
+      if (mark) return { session, participant, result: 'recorded' };
       const { rows: [earlier] } = await client.query(
-        'SELECT recorded_at FROM public_health_attendance WHERE session_id = $1 AND participant_id = $2', [session.id, participant.id]);
-      return { session, participant, recorded: false, recordedAt: earlier.recorded_at };
+        'SELECT recorded_at, checked_out_at FROM public_health_attendance WHERE session_id = $1 AND participant_id = $2 FOR UPDATE',
+        [session.id, participant.id]
+      );
+      if (!session.checkout || earlier.checked_out_at) return { session, participant, result: 'already', earlier };
+      await client.query(
+        'UPDATE public_health_attendance SET checked_out_at = $3, checked_out_by = $4 WHERE session_id = $1 AND participant_id = $2',
+        [session.id, participant.id, session.at, req.user.id]
+      );
+      return { session, participant, result: 'checked_out', earlier };
     });
-    const { session, participant, recorded } = outcome;
-    if (recorded) {
-      await auditAttendance(req.user, session, participant.id, byCard ? 'scan' : 'name');
-    }
-    const [summary] = await loadParticipantSummaries(pool, { participantId: participant.id });
-    res.status(recorded ? 201 : 200).json({
-      result: recorded ? 'recorded' : 'already',
-      recorded_at: outcome.recordedAt ?? null,
+    const { session, participant, result } = outcome;
+    const source = req.body.scanned_at ? 'offline' : undefined;
+    if (result === 'recorded') await auditAttendance(req.user, session, participant.id, method, { source });
+    if (result === 'checked_out') await auditAttendance(req.user, session, participant.id, method, { source, action: 'public_health.attendance.checked_out' });
+    const [[summary], [entry], { rows: [counts] }] = await Promise.all([
+      loadParticipantSummaries(pool, { participantId: participant.id }),
+      registerRows(pool, session.id, { participantId: participant.id }),
+      pool.query(`SELECT ${COUNTS_SQL('$1::uuid')}`, [session.id]),
+    ]);
+    res.status(result === 'recorded' ? 201 : 200).json({
+      result,
+      recorded_at: outcome.earlier?.recorded_at ?? null,
       participant: scanPayload(summary),
-      session: await getSession(session.id),
+      entry: entry ?? null,
+      ...counts,
     });
   }
 );
@@ -350,6 +425,58 @@ router.get('/participants/:id', READ, [param('id').isUUID()], async (req, res) =
   const record = await loadParticipantRecord(pool, req.params.id, req.user);
   if (!record) throw notFound('Participant not found.');
   res.json(record);
+});
+
+// ===== Approved absences and medical exemptions =====
+
+const ABSENCE_KINDS = ['absence', 'medical'];
+
+router.post(
+  '/participants/:id/absences',
+  MANAGE,
+  [
+    param('id').isUUID(),
+    body('kind').isIn(ABSENCE_KINDS).withMessage('Choose approved absence or medical exemption.'),
+    body('starts_on').isISO8601({ strict: true }).withMessage('Choose the first day.'),
+    body('ends_on').isISO8601({ strict: true }).withMessage('Choose the last day.'),
+    body('reason').isString().trim().notEmpty().isLength({ max: 200 }).withMessage('Give a reason, up to 200 characters.'),
+  ],
+  async (req, res) => {
+    if (!handleValidation(req, res)) return;
+    const fields = { kind: req.body.kind, starts_on: req.body.starts_on.slice(0, 10), ends_on: req.body.ends_on.slice(0, 10), reason: req.body.reason };
+    if (fields.ends_on < fields.starts_on) throw badRequest('The last day is before the first.');
+    await withTransaction(pool, async (client) => {
+      const { rows: [participant] } = await client.query('SELECT id FROM public_health_participants WHERE id = $1 FOR KEY SHARE', [req.params.id]);
+      if (!participant) throw notFound('Participant not found.');
+      const { rows: [absence] } = await client.query(
+        `INSERT INTO public_health_absences (participant_id, kind, starts_on, ends_on, reason, approved_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [participant.id, fields.kind, fields.starts_on, fields.ends_on, fields.reason, req.user.id]
+      );
+      await recordAudit({
+        client, actor: req.user, action: 'public_health.absence.recorded', entityType: 'public_health_participant', entityId: participant.id,
+        after: { absence_id: absence.id, ...fields },
+      });
+    });
+    res.status(201).json(await loadParticipantRecord(pool, req.params.id, req.user));
+  }
+);
+
+router.delete('/participants/:id/absences/:absenceId', MANAGE, [param('id').isUUID(), param('absenceId').isUUID()], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  await withTransaction(pool, async (client) => {
+    const { rows: [removed] } = await client.query(
+      'DELETE FROM public_health_absences WHERE id = $1 AND participant_id = $2 RETURNING id, kind, starts_on, ends_on, reason',
+      [req.params.absenceId, req.params.id]
+    );
+    if (!removed) throw notFound('Absence not found.');
+    const { id, ...fields } = removed;
+    await recordAudit({
+      client, actor: req.user, action: 'public_health.absence.removed', entityType: 'public_health_participant', entityId: req.params.id,
+      before: { absence_id: id, ...fields },
+    });
+  });
+  res.json(await loadParticipantRecord(pool, req.params.id, req.user));
 });
 
 // A lost card is replaced with a new code; the old card stops working.

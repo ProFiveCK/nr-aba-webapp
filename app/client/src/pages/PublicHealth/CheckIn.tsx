@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, ScanLine } from 'lucide-react';
+import { ChevronRight, CloudOff, ScanLine } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate, todayIsoDate } from '../../lib/date';
+import { useKeptScans } from '../../features/public-health/offlineScans';
 import { prepareSound } from './scanner';
 import type { PublicHealthProgramme, PublicHealthSession } from '../../features/public-health/types';
 
@@ -19,6 +20,9 @@ export function CheckIn() {
   const [today, setToday] = useState<PublicHealthSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [opening, setOpening] = useState('');
+  const { kept, send } = useKeptScans({
+    onRefused: (scan, message) => addToast(`${scan.name || scan.card || 'Kept scan'}: ${message}`, 'error'),
+  });
 
   useEffect(() => {
     const date = todayIsoDate();
@@ -47,6 +51,13 @@ export function CheckIn() {
     <section className="app-panel mx-auto max-w-xl p-5 sm:p-6">
       <h2 className="wellness-section-title">Check-in</h2>
       <p className="mt-0.5 text-sm text-gray-600">{formatDate(todayIsoDate())}</p>
+      {kept.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 px-4 py-2.5 text-sm text-amber-950 ring-1 ring-inset ring-amber-200">
+          <CloudOff size={16} aria-hidden="true" />
+          <span className="font-semibold">{kept.length} kept on this phone</span>
+          <button onClick={() => void send()} className="ml-auto font-semibold underline">Send now</button>
+        </div>
+      )}
       {loading ? <LoadingState label="Loading programmes…" /> : !programmes.length ? (
         <div className="mt-4"><EmptyState title="No programmes running." /></div>
       ) : (

@@ -1,27 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Camera, CameraOff, Check, Printer, TrendingUp, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Camera, CameraOff, Check, CloudOff, Printer, TrendingUp, X } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate } from '../../lib/date';
-import { METHOD_TEXT, attendedText, looksLikeCard, matchesSearch } from '../../features/public-health/format';
+import { METHOD_TEXT, looksLikeCard, matchesSearch } from '../../features/public-health/format';
+import { cardKey, keepScan, unreached, useKeptScans } from '../../features/public-health/offlineScans';
+import { mergeRegister, registerMatches, scanMessage, timeOf } from '../../features/public-health/register';
+import type { ScanMessage } from '../../features/public-health/register';
 import { LevelBadge } from './fields';
 import { ParticipantSelectionDialog } from './ParticipantSelectionDialog';
 import { prepareSound, signal, useQrScanner } from './scanner';
 import { printRegister } from './printing';
-import type { PublicHealthParticipant, PublicHealthScanResult, PublicHealthSession } from '../../features/public-health/types';
+import type {
+  PublicHealthPersonAtDoor, PublicHealthRegisterChanges, PublicHealthScanResult, PublicHealthSession,
+} from '../../features/public-health/types';
 
-type Result = { tone: 'good' | 'warn' | 'bad'; title: string; detail?: string; ready?: string | null };
 type BulkAttendanceResult = { recorded: number; already: number; unavailable: number; session: PublicHealthSession };
 
-const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+/** How often every device at the door catches up with the others. */
+const POLL_MS = 10_000;
 
 /**
  * A session's register: scan cards with the camera (or a handheld scanner),
- * add someone by name, take off a mistake, and print it.
+ * add someone by name, check people out where the programme needs it, take
+ * off a mistake, and print it. Every device on the register keeps up with
+ * the others, and scans made without a signal are kept on the phone and sent
+ * when it returns.
  */
 export function SessionRegister() {
   const { id = '' } = useParams();
@@ -31,47 +39,124 @@ export function SessionRegister() {
   const { addToast } = useToast();
   const { confirm } = useConfirm();
   const [session, setSession] = useState<PublicHealthSession | null>(null);
-  const [people, setPeople] = useState<PublicHealthParticipant[]>([]);
+  const [people, setPeople] = useState<PublicHealthPersonAtDoor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<ScanMessage | null>(null);
   const [text, setText] = useState('');
   const [paperOpen, setPaperOpen] = useState(false);
+  const [online, setOnline] = useState(navigator.onLine);
   const busy = useRef(false);
   const last = useRef({ code: '', at: 0 });
+  const current = useRef<PublicHealthSession | null>(null);
+  // From when to ask for changes; the server's clock once it has answered.
+  const since = useRef(new Date(Date.now() - 120_000).toISOString());
+
+  useEffect(() => {
+    current.current = session;
+  }, [session]);
 
   useEffect(() => {
     Promise.all([
       apiClient.get<PublicHealthSession>(`/public-health/sessions/${id}`),
-      apiClient.get<PublicHealthParticipant[]>('/public-health/participants'),
+      apiClient.get<PublicHealthPersonAtDoor[]>('/public-health/check-in/participants'),
     ])
-      .then(([s, p]) => { setSession(s); setPeople((p || []).filter((x) => x.status === 'active')); })
+      .then(([s, p]) => { setSession(s); setPeople(p || []); })
       .catch((err) => setError((err as Error)?.message || 'The session could not be loaded.'))
       .finally(() => setLoading(false));
   }, [id]);
+
+  /** Puts one person's line from a scan reply on the register, with the counts. */
+  const applyScan = useCallback((r: PublicHealthScanResult) => {
+    setSession((s) => s && ({
+      ...s,
+      attended: r.attended,
+      checked_out: r.checked_out,
+      attendance: r.entry ? mergeRegister(s.attendance ?? [], [r.entry]) : s.attendance,
+    }));
+  }, []);
+
+  const { kept, send } = useKeptScans({
+    onSent: (scan, r) => { if (scan.session_id === id) applyScan(r); },
+    onRefused: (scan, message) => addToast(`${scan.name || scan.card || 'Kept scan'}: ${message}`, 'error'),
+  });
+  const keptHere = kept.filter((scan) => scan.session_id === id);
+
+  // Catch up with the other devices on this register.
+  const loaded = session !== null;
+  useEffect(() => {
+    if (!loaded) return undefined;
+    const poll = async () => {
+      if (document.hidden || !navigator.onLine || !current.current) return;
+      try {
+        const changes = await apiClient.get<PublicHealthRegisterChanges>(
+          `/public-health/sessions/${id}/changes?since=${encodeURIComponent(since.current)}`);
+        // A little overlap: a scan saved as this was read is caught next time.
+        since.current = new Date(new Date(changes.now).getTime() - 30_000).toISOString();
+        const rows = mergeRegister(current.current?.attendance ?? [], changes.attendance);
+        if (registerMatches(rows, changes)) {
+          setSession((s) => s && ({ ...s, attended: changes.attended, checked_out: changes.checked_out, attendance: mergeRegister(s.attendance ?? [], changes.attendance) }));
+        } else {
+          setSession(await apiClient.get<PublicHealthSession>(`/public-health/sessions/${id}`));
+        }
+      } catch {
+        // No signal or a slow reply: the next round tries again.
+      }
+    };
+    const timer = window.setInterval(() => void poll(), POLL_MS);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [id, loaded]);
+
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+
+  /** Without a signal, a scan is kept on the phone, with who it was when this device can tell. */
+  const keep = useCallback((body: { card: string } | { participant_id: string }) => {
+    const person = 'card' in body ? people.find((p) => cardKey(p.card) === cardKey(body.card)) : people.find((p) => p.id === body.participant_id);
+    if ('card' in body && !person && cardKey(body.card).length !== 8) return { tone: 'bad' as const, title: 'This is not a Fit for Duty card.' };
+    const same = (scan: (typeof kept)[number]) => ('card' in body
+      ? scan.card !== undefined && cardKey(scan.card) === cardKey(body.card)
+      : scan.participant_id === body.participant_id);
+    // At a session with check-out, a second scan may be someone leaving.
+    const already = !current.current?.checkout && kept.some((scan) => scan.session_id === id && same(scan));
+    if (!already) keepScan({ session_id: id, ...body, name: person?.full_name });
+    return { tone: 'warn' as const, title: person?.full_name || 'Card kept', detail: already ? 'Already kept on this phone.' : 'No signal: kept on this phone.' };
+  }, [id, kept, people]);
 
   const record = useCallback(async (body: { card: string } | { participant_id: string }) => {
     if (busy.current || paperOpen) return;
     busy.current = true;
     try {
       const r = await apiClient.post<PublicHealthScanResult>(`/public-health/sessions/${id}/attendance`, body);
-      setSession(r.session);
-      const p = r.participant;
-      setResult({
-        tone: r.result === 'recorded' ? 'good' : 'warn',
-        title: r.result === 'recorded' ? p.full_name : `${p.full_name} is already in`,
-        detail: `${p.participant_code} · ${p.current_level} · Phase ${p.phase.number}: ${attendedText(p.phase)}${r.recorded_at ? ` · in at ${timeOf(r.recorded_at)}` : ''}`,
-        ready: p.ready_level,
-      });
-      signal(r.result === 'recorded');
+      applyScan(r);
+      setResult(scanMessage(r));
+      signal(r.result === 'recorded' || r.result === 'checked_out');
       setText('');
     } catch (err) {
-      setResult({ tone: 'bad', title: (err as Error)?.message || 'Not recorded.' });
-      signal(false);
+      if (unreached(err)) {
+        const message = keep(body);
+        setResult(message);
+        signal(message.tone !== 'bad');
+        if (message.tone !== 'bad') setText('');
+      } else {
+        setResult({ tone: 'bad', title: (err as Error)?.message || 'Not recorded.' });
+        signal(false);
+      }
     } finally {
       busy.current = false;
     }
-  }, [id, paperOpen]);
+  }, [applyScan, id, keep, paperOpen]);
 
   // The camera sees the same card for several frames: one reading per card every few seconds.
   const onCode = useCallback((code: string) => {
@@ -147,6 +232,7 @@ export function SessionRegister() {
 
   const attendance = session.attendance ?? [];
   const available = people.filter(({ id }) => !present.has(id));
+  const checkout = session.checkout;
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -157,11 +243,28 @@ export function SessionRegister() {
             <h2 className="wellness-section-title truncate">{session.programme}</h2>
             <p className="mt-0.5 text-sm text-gray-600">{formatDate(session.held_on)}{session.location ? ` · ${session.location}` : ''}</p>
           </div>
-          <div className="shrink-0 text-right">
-            <div className="text-3xl font-bold tabular-nums text-gray-900">{session.attended}</div>
-            <div className="text-xs font-semibold uppercase tracking-wide text-gray-500">in</div>
+          <div className="flex shrink-0 gap-4 text-right">
+            <div>
+              <div className="text-3xl font-bold tabular-nums text-gray-900">{session.attended}</div>
+              <div className="text-xs font-semibold uppercase tracking-wide text-gray-500">in</div>
+            </div>
+            {checkout && (
+              <div>
+                <div className="text-3xl font-bold tabular-nums text-gray-900">{session.checked_out}</div>
+                <div className="text-xs font-semibold uppercase tracking-wide text-gray-500">out</div>
+              </div>
+            )}
           </div>
         </div>
+
+        {(!online || keptHere.length > 0) && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 px-4 py-2.5 text-sm text-amber-950 ring-1 ring-inset ring-amber-200">
+            <CloudOff size={16} aria-hidden="true" />
+            <span className="font-semibold">{online ? 'Sending' : 'No signal'}</span>
+            {keptHere.length > 0 && <span>· {keptHere.length} kept on this phone</span>}
+            {online && keptHere.length > 0 && <button onClick={() => void send()} className="ml-auto font-semibold underline">Send now</button>}
+          </div>
+        )}
 
         {scanning && (
           <div className="relative mt-4 overflow-hidden rounded-xl bg-gray-900">
@@ -238,7 +341,19 @@ export function SessionRegister() {
                   <div className="truncate text-xs text-gray-500">{[a.participant_code, a.village].filter(Boolean).join(' · ')}</div>
                 </div>
                 <LevelBadge level={a.current_level} />
-                <div className="w-20 text-right text-xs tabular-nums text-gray-500">{timeOf(a.recorded_at)}<div>{METHOD_TEXT[a.method]}</div></div>
+                {checkout ? (
+                  <div className="w-24 shrink-0 text-right text-xs tabular-nums text-gray-500">
+                    In {timeOf(a.recorded_at)}
+                    <div>
+                      {a.checked_out_at ? `Out ${timeOf(a.checked_out_at)}` : (
+                        <button onClick={() => { prepareSound(); void record({ participant_id: a.participant_id }); }}
+                          className="py-1 font-semibold text-brand hover:underline">Check out</button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-20 shrink-0 text-right text-xs tabular-nums text-gray-500">{timeOf(a.recorded_at)}<div>{METHOD_TEXT[a.method]}</div></div>
+                )}
                 <button onClick={() => remove(a.participant_id, a.full_name)} className="rounded-lg p-1.5 text-gray-400 hover:bg-rose-50 hover:text-rose-700" aria-label={`Take ${a.full_name} off the register`}>
                   <X size={16} aria-hidden="true" />
                 </button>

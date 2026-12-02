@@ -43,14 +43,14 @@ export function PublicHealthApp() {
   const isReviewer = user?.permissions?.public_health_review === true;
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
-    { id: 'participants', label: 'Participants', show: seesProgramme || canRegister || canVerify },
     { id: 'dashboard', label: 'Dashboard', show: seesProgramme },
-    { id: 'monitoring', label: 'Monitoring', show: seesProgramme },
-    { id: 'programmes', label: 'Programmes', show: seesProgramme },
-    { id: 'calendar', label: 'Calendar', show: seesProgramme },
+    { id: 'participants', label: 'Participants', show: seesProgramme || canRegister || canVerify },
     { id: 'check-in', label: 'Check-in', show: canTakeAttendance },
+    { id: 'calendar', label: 'Calendar', show: seesProgramme },
+    { id: 'programmes', label: 'Programmes', show: seesProgramme },
     { id: 'progress', label: 'Progress', show: seesProgramme },
     { id: 'periods', label: 'Pay runs', show: seesPay },
+    { id: 'monitoring', label: 'Monitoring', show: seesProgramme },
     { id: 'settings', label: 'Settings', show: isManager },
     { id: 'review', label: 'Review', show: isReviewer },
     { id: 'logins', label: 'Logins', show: canManageLogins },

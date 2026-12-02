@@ -59,7 +59,7 @@ export const HELP_TOPICS: HelpTopic[] = [
           '**Calendar → Plan sessions:** each programme\'s sessions.',
           '**Settings → Objectives:** each objective, what measures it and the target.',
           '**Logins:** add your staff.',
-          '**Participants:** register or import everyone, then **Print cards**.',
+          '**Participants:** register or import everyone, then **Actions → Print cards**.',
           'Run one small session end to end before the first large one.',
         ],
       },
@@ -116,7 +116,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         points: [
           'Search by name, FFD ID, department or village, and filter by status, level and department.',
           'Filters such as **Registration incomplete** and **Screening pending** list who needs attention.',
-          '**Print list** prints what is shown.',
+          '**Actions** works on the people ticked, or on everyone shown when none are ticked: print the list or their cards, and more.',
         ],
       },
       {
@@ -124,7 +124,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         who: ['canRegister'],
         points: [
           '**Register participant** for one person. A warning shows if they may already be registered.',
-          '**Import Excel** takes an .xlsx file with a Master sheet, up to 300 rows. **Import CSV** is also available. Anyone already registered with the same name and date of birth is skipped.',
+          '**Import → Import Excel** takes an .xlsx file with a Master sheet, up to 300 rows. **Import CSV** is also available. Anyone already registered with the same name and date of birth is skipped.',
           'New participants start at LV0, unpaid, with an FFD ID and a card.',
         ],
       },
@@ -138,7 +138,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         who: ['canRegister'],
         points: [
           'One person: open their record, then **Edit details**.',
-          'Many people: filter the list, **Bulk update → Download sheet**, edit it and upload it (up to 1,000 rows). Blank cells change nothing. Every row is saved, or none.',
+          'Many people: tick them or filter the list, **Actions → Update in a spreadsheet**, download the sheet, edit it and upload it (up to 1,000 rows). Blank cells change nothing. Every row is saved, or none.',
           'Bank details are not in the sheet. Change them on each record.',
         ],
       },
@@ -148,19 +148,20 @@ export const HELP_TOPICS: HelpTopic[] = [
         text: 'Listed on the Participants page. Select **Not a duplicate** when they are different people.',
       },
       {
-        heading: 'From LV0 to LV1',
+        heading: 'Moving up a level',
         who: OFFICER,
         steps: [
-          'Registration complete and screening recorded: the person shows **Ready for LV1**.',
-          '**Move to LV1** on the Participants page moves everyone ready, or move one on their record.',
+          'At LV0, a complete registration and screening make someone **Ready for LV1**. Above LV0, a phase met makes them ready for the next level.',
+          'Filter by **Ready to move up**, then **Actions → Move up a level**. Each person moves to their own next level; anyone ticked who is not ready stays.',
+          'One person: **Move to** on their record.',
         ],
       },
       {
         heading: 'Leaving the programme',
         who: OFFICER,
         points: [
-          '**Deactivate participant** (on the record), with the reason they are leaving, leaves them out of new pay runs and stops their card. **Reactivate** brings them back.',
-          '**Delete participant** only works for someone with no attendance and no pay runs.',
+          '**More → Deactivate participant** on the record, with the reason they are leaving, leaves them out of new pay runs and stops their card. **Reactivate** brings them back.',
+          '**More → Delete participant** only works for someone with no attendance and no pay runs.',
         ],
       },
     ],
@@ -231,7 +232,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       {
         heading: 'Cards',
         points: [
-          '**Print cards** on the Participants page prints the active people listed, 10 to an A4 sheet.',
+          '**Actions → Print cards** on the Participants page prints the active people ticked or shown, 10 to an A4 sheet.',
           '**Print card** on a record prints one.',
         ],
       },
@@ -275,7 +276,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       {
         heading: 'Changing a level',
         who: OFFICER,
-        text: '**Change level** on the record, with a reason. It is kept with your name and the date.',
+        text: '**More → Change level** on the record, with a reason. It is kept with your name and the date.',
       },
       {
         heading: 'Absences and medical exemptions',
@@ -329,7 +330,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         steps: [
           '**Pay runs → New pay run** and the pay date. A date within 13 days of another run is refused.',
           'Everyone active is listed at their level. They are ticked unless at LV0, held, or they attended none of the sessions in the 14 days before.',
-          'Tick or untick, then **Save changes**. **Update amounts** brings a draft up to date and keeps your ticks.',
+          'Tick or untick, then **Save changes**. **More → Update amounts** brings a draft up to date and keeps your ticks.',
           'Clear any alert: bank details incomplete, or no allowance set.',
           '**Generate ABA** sends the file to Treasury.',
           'If Treasury rejects it, the reason shows on the run. **Reopen**, fix it, and generate it again.',
@@ -347,7 +348,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       {
         heading: 'Payment holds',
         who: OFFICER,
-        text: '**Hold payment** on a record, with a reason, leaves the person out of pay runs, including drafts they are in. **Release** pays them again.',
+        text: '**More → Hold payment** on a record, with a reason, leaves the person out of pay runs, including drafts they are in. **Release** pays them again.',
       },
       {
         heading: 'Returned payments',
@@ -410,7 +411,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         who: OFFICER,
         points: [
           '**Screening pending**: book the clinic staff.',
-          '**Ready to move up** at LV0: **Move to LV1**.',
+          '**Ready to move up**: **Actions → Move up a level**.',
           '**No attendance in 2 weeks**: follow up, and record any approved absence.',
         ],
       },
@@ -418,7 +419,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         heading: 'Each fortnight, before the pay date',
         who: OFFICER,
         points: [
-          '**Ready to move up**: change levels first.',
+          '**Ready to move up**: move them up first, so the pay run pays the new level.',
           'Create the pay run, clear the alerts, **Generate ABA**.',
           'Check Treasury\'s decision.',
         ],

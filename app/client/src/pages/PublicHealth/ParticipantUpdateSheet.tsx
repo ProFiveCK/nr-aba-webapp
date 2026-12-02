@@ -14,12 +14,13 @@ export interface BulkUpdateResult {
 
 /**
  * Updates existing participants from a spreadsheet: download the sheet for
- * the participants shown, fill it in, upload it, check the changes, apply.
+ * the participants chosen on the list, fill it in, upload it, check the
+ * changes, apply.
  */
 export function ParticipantUpdateSheet({ participants, shown, onUpdated, onClose }: {
   /** Everyone, to match rows against. */
   participants: PublicHealthParticipant[];
-  /** The participants on the list now, for the download. */
+  /** The participants chosen on the list, for the download. */
   shown: PublicHealthParticipant[];
   onUpdated: (result: BulkUpdateResult) => void;
   onClose: () => void;
@@ -91,7 +92,7 @@ export function ParticipantUpdateSheet({ participants, shown, onUpdated, onClose
   };
 
   return (
-    <Modal title="Bulk update participants" size="2xl" onClose={onClose} closeDisabled={busy === 'saving'} footer={
+    <Modal title="Update in a spreadsheet" size="2xl" onClose={onClose} closeDisabled={busy === 'saving'} footer={
       <ModalActions>
         <Button variant="secondary" onClick={onClose} disabled={busy === 'saving'}>Cancel</Button>
         <Button onClick={() => void save()} loading={busy === 'saving'} disabled={Boolean(busy) || !ready.length}>

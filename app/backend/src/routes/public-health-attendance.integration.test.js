@@ -414,6 +414,13 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.equal(moved.json.current_level, 'LV2');
     assert.equal(moved.json.ready_level, null, 'moving up starts the phases again');
     assert.deepEqual([moved.json.phase.number, moved.json.phase.start], [1, today]);
+
+    // Moving several up at once: each to their own next level, with the phase they met.
+    const bulk = await officerCall('POST', '/participants/move-up', { participant_ids: [ana.id, ben.id] });
+    assert.deepEqual(bulk.json, { moved: 1, skipped: 1 });
+    const benNow = (await officerCall('GET', `/participants/${ben.id}`)).json;
+    assert.equal(benNow.current_level, 'LV2');
+    assert.equal(benNow.level_history[0].notes, 'Attended 1 of 1 sessions in phase 2');
   });
 
   test('the sessions missed this phase are listed on the record', async () => {

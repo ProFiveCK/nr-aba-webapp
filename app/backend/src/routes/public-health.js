@@ -828,10 +828,11 @@ router.patch(
   }
 );
 
-// Everyone selected who is verified at LV0 and ready for LV1 moves up
-// together; anyone else is left where they are.
+// Everyone selected who is ready moves up to their next level: verified
+// people at LV0 to LV1, and those who met a phase to the level above. The
+// reason kept is the one their record gives; anyone not ready stays put.
 router.post(
-  '/participants/move-to-level-1',
+  '/participants/move-up',
   MANAGE,
   [
     body('participant_ids').isArray({ min: 1, max: 300 }),
@@ -842,33 +843,35 @@ router.post(
       return res.status(422).json({ message: 'Select between 1 and 300 valid participants.' });
     }
     const ids = [...new Set(req.body.participant_ids.map((id) => id.toLowerCase()))];
-    const moved = await withTransaction(pool, async (client) => {
+    const moves = await withTransaction(pool, async (client) => {
       const { rows: locked } = await client.query(
         "SELECT id FROM public_health_participants WHERE id = ANY($1::uuid[]) AND status = 'active' ORDER BY id FOR UPDATE", [ids]);
       const chosen = new Set(locked.map(({ id }) => id));
-      const ready = (await loadParticipantSummaries(client))
-        .filter((p) => chosen.has(p.id) && p.current_level === 'LV0' && p.ready_level === 'LV1')
-        .map((p) => p.id);
+      const ready = (await loadParticipantSummaries(client)).filter((p) => chosen.has(p.id) && p.ready_level).map((p) => {
+        const met = p.completed_phases.find((phase) => phase.met);
+        const notes = p.current_level === 'LV0' || !met ? 'Verified' : `Attended ${met.attended} of ${met.held} sessions in phase ${met.number}`;
+        return { id: p.id, from: p.current_level, to: p.ready_level, notes };
+      });
       if (!ready.length) return [];
       await client.query(
-        'UPDATE public_health_participant_levels SET effective_to = NOW() WHERE participant_id = ANY($1::uuid[]) AND effective_to IS NULL', [ready]);
+        'UPDATE public_health_participant_levels SET effective_to = NOW() WHERE participant_id = ANY($1::uuid[]) AND effective_to IS NULL',
+        [ready.map((m) => m.id)]);
       await client.query(
         `INSERT INTO public_health_participant_levels (participant_id, level, reason, notes, created_by)
-         SELECT id, 'LV1', 'promotion', 'Verified', $2 FROM unnest($1::uuid[]) AS id`,
-        [ready, req.user.id]
+         SELECT m.id, m.level, 'promotion', m.notes, $4
+           FROM unnest($1::uuid[], $2::text[], $3::text[]) AS m(id, level, notes)`,
+        [ready.map((m) => m.id), ready.map((m) => m.to), ready.map((m) => m.notes), req.user.id]
       );
       await recordAudit({
         client,
         actor: req.user,
-        action: 'public_health.participants.moved_to_level_1',
+        action: 'public_health.participants.moved_up',
         entityType: 'public_health_participant',
-        before: { level: 'LV0' },
-        after: { level: 'LV1' },
-        metadata: { participant_ids: ready },
+        metadata: { moves: ready.map(({ id, from, to }) => ({ id, from, to })) },
       });
       return ready;
     });
-    res.json({ moved: moved.length, skipped: ids.length - moved.length });
+    res.json({ moved: moves.length, skipped: ids.length - moves.length });
   }
 );
 

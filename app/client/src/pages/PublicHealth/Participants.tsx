@@ -18,9 +18,8 @@ import { LevelBadge } from './fields';
 import { AttendanceMeter } from './charts';
 import { ParticipantForm } from './ParticipantForm';
 import { ParticipantImport } from './ParticipantImport';
-import { ParticipantBulkActivation } from './ParticipantBulkActivation';
-import { ParticipantSelectionDialog } from './ParticipantSelectionDialog';
 import { ParticipantUpdateSheet } from './ParticipantUpdateSheet';
+import { MenuButton } from './MenuButton';
 import { LevelForm } from './LevelForm';
 import { printCards } from './printing';
 import type { PublicHealthDuplicateGroup, PublicHealthParticipant, PublicHealthTierCode } from '../../features/public-health/types';
@@ -63,6 +62,7 @@ function columnIndex(header: string[], exact: string[], partial: string[] = [], 
 
 export function Participants() {
   const { addToast } = useToast();
+  const { confirm } = useConfirm();
   const navigate = useNavigate();
   const { isManager, canRegister, seesPay } = useFitForDutyAccess();
   const [participants, setParticipants] = useState<PublicHealthParticipant[]>([]);
@@ -76,9 +76,8 @@ export function Participants() {
   const { sort, toggle } = useTableSort<SortKey>({ key: 'full_name', direction: 'asc' });
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [activating, setActivating] = useState(false);
-  const [updating, setUpdating] = useState(false);
-  const [movingUp, setMovingUp] = useState(false);
+  const [updating, setUpdating] = useState<PublicHealthParticipant[] | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [levelFor, setLevelFor] = useState<PublicHealthParticipant | null>(null);
   const [duplicates, setDuplicates] = useState<PublicHealthDuplicateGroup[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -101,8 +100,6 @@ export function Participants() {
   }, [load]);
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
-  const inactive = participants.filter((p) => p.status === 'inactive');
-  const readyForLevel1 = active.filter((p) => p.current_level === 'LV0' && p.ready_level === 'LV1');
   const counts = useMemo(() => ({
     ready: active.filter((p) => matchesFocus(p, 'ready')).length,
     away: active.filter((p) => matchesFocus(p, 'away')).length,
@@ -132,8 +129,49 @@ export function Participants() {
   const departments = useMemo(() => [...new Set(participants.map((p) => p.department_label).filter(Boolean) as string[])].sort(), [participants]);
   // Screening shows once officers have set up a checklist.
   const hasScreening = participants.some((p) => p.screening.total > 0);
-  const columns = hasScreening ? 8 : 7;
+  const columns = hasScreening ? 9 : 8;
   const tileColumns = TILE_COLUMNS[4 + (canRegister ? 1 : 0) + (hasScreening ? 1 : 0)];
+
+  // The actions apply to the people ticked on the list, or to everyone shown
+  // when nobody is ticked. Ticks on people filtered out of view don't count.
+  const ticked = filtered.filter((p) => selected.has(p.id));
+  const targets = ticked.length ? ticked : filtered;
+  const readyTargets = targets.filter((p) => p.status === 'active' && p.ready_level);
+  const inactiveTargets = targets.filter((p) => p.status === 'inactive');
+  const activeTargets = targets.filter((p) => p.status === 'active');
+  const allTicked = filtered.length > 0 && ticked.length === filtered.length;
+  const tick = (ids: string[], on: boolean) => setSelected((prev) => {
+    const next = new Set(prev);
+    for (const id of ids) if (on) next.add(id); else next.delete(id);
+    return next;
+  });
+  const done = () => { setSelected(new Set()); void load(); };
+
+  const moveUp = async () => {
+    const moves = new Map<string, number>();
+    for (const p of readyTargets) moves.set(`${p.current_level} to ${p.ready_level}`, (moves.get(`${p.current_level} to ${p.ready_level}`) ?? 0) + 1);
+    const staying = targets.length - readyTargets.length;
+    const message = [...moves].map(([move, n]) => `${n} from ${move}`).join(', ') + '.'
+      + (staying ? ` ${staying} not ready stay where they are.` : '');
+    if (!(await confirm({ title: `Move ${readyTargets.length} up a level?`, message, confirmLabel: 'Move up' }))) return;
+    try {
+      const result = await apiClient.post<{ moved: number; skipped: number }>('/public-health/participants/move-up', { participant_ids: readyTargets.map((p) => p.id) });
+      addToast(`Moved ${result.moved} participant(s) up a level.${result.skipped ? ` ${result.skipped} no longer ready.` : ''}`, 'success');
+      done();
+    } catch (err) {
+      addToast((err as Error)?.message || 'They could not be moved.', 'error');
+    }
+  };
+  const reactivate = async () => {
+    if (!(await confirm({ title: `Reactivate ${inactiveTargets.length}?`, message: 'They are included in new pay runs and their cards work again.', confirmLabel: 'Reactivate' }))) return;
+    try {
+      const result = await apiClient.post<{ activated: number; skipped: number }>('/public-health/participants/bulk-activate', { participant_ids: inactiveTargets.map((p) => p.id) });
+      addToast(`Reactivated ${result.activated} participant(s).`, 'success');
+      done();
+    } catch (err) {
+      addToast((err as Error)?.message || 'They could not be reactivated.', 'error');
+    }
+  };
 
   const selectFocus = (next: Focus) => {
     setStatusFilter('active');
@@ -184,15 +222,15 @@ export function Participants() {
     }
   };
 
-  const handlePrint = () => {
+  const handlePrint = (list: PublicHealthParticipant[]) => {
     const e = (v: unknown) => escapeHtml(String(v ?? ''));
-    const rows = filtered.map((p) => `<tr><td>${e(p.participant_code)}</td><td>${e(p.full_name)}${p.external_ref ? `<div style="color:#6b7280;font-size:10px">${e(p.external_ref)}</div>` : ''}</td>`
+    const rows = list.map((p) => `<tr><td>${e(p.participant_code)}</td><td>${e(p.full_name)}${p.external_ref ? `<div style="color:#6b7280;font-size:10px">${e(p.external_ref)}</div>` : ''}</td>`
       + `<td>${e(p.department_label)}</td><td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
       + `<td>${attendedText(p.phase)}</td><td>${formatDate(p.last_attended_on)}</td>`
       + (canRegister ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
       + `<td>${e(registrationGap(p) ?? 'Complete')}</td>${hasScreening ? `<td>${e(screeningText(p.screening))}</td>` : ''}<td>${p.status}</td></tr>`).join('');
-    const scope = [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
-    const body = `<h1>Fit for Duty participants</h1><div class="meta">${filtered.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
+    const scope = ticked.length ? 'selected' : [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
+    const body = `<h1>Fit for Duty participants</h1><div class="meta">${list.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
       + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${canRegister ? '<th>Bank account</th>' : ''}<th>Registration</th>${hasScreening ? '<th>Screening</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
     printReport('Fit for Duty participants', body);
   };
@@ -209,18 +247,10 @@ export function Participants() {
             <h2 className="wellness-section-title">Participants</h2>
           </div>
           <div className="flex flex-wrap gap-2 self-start">
-            <button onClick={handlePrint} className="toolbar-button">Print list</button>
-            <button onClick={() => printCards(filtered.filter((p) => p.status === 'active'))} className="toolbar-button" disabled={!filtered.some((p) => p.status === 'active')}>Print cards</button>
-            {canRegister && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
-            {canRegister && <button onClick={() => setImporting(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Import Excel</button>}
-            {canRegister && <button onClick={() => setUpdating(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Bulk update</button>}
-            {isManager && (
-              <button onClick={() => setActivating(true)} className="toolbar-button"
-                disabled={loading || !inactive.length} title={!inactive.length ? 'No inactive participants' : undefined}>Bulk activate</button>
-            )}
-            {isManager && readyForLevel1.length > 0 && (
-              <button onClick={() => setMovingUp(true)} className="toolbar-button">Move to LV1 ({readyForLevel1.length})</button>
-            )}
+            <MenuButton label="Import" items={[
+              { label: 'Import Excel', onSelect: () => setImporting(true), disabled: loading || Boolean(error), hidden: !canRegister },
+              { label: 'Import CSV', onSelect: () => fileRef.current?.click(), hidden: !canRegister },
+            ]} />
             {canRegister && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Register participant</button>}
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
           </div>
@@ -275,7 +305,18 @@ export function Participants() {
               {FOCUS_LABEL[focus]} <span aria-hidden="true">×</span><span className="sr-only">Clear this filter</span>
             </button>
           )}
-          <span className="ml-auto text-xs text-gray-500">{filtered.length} shown</span>
+          <div className="ml-auto flex items-center gap-3">
+            <span className="text-xs text-gray-500">
+              {ticked.length ? <>{ticked.length} selected · <button onClick={() => setSelected(new Set())} className="font-semibold text-brand hover:underline">Clear</button></> : `${filtered.length} shown`}
+            </span>
+            <MenuButton label="Actions" heading={ticked.length ? `For ${ticked.length} selected` : `For all ${filtered.length} shown`} items={[
+              { label: `Move up a level (${readyTargets.length})`, onSelect: moveUp, disabled: !readyTargets.length, hidden: !isManager },
+              { label: `Reactivate (${inactiveTargets.length})`, onSelect: reactivate, disabled: !inactiveTargets.length, hidden: !isManager },
+              { label: 'Update in a spreadsheet', onSelect: () => setUpdating(targets), disabled: !targets.length, hidden: !canRegister },
+              { label: 'Print list', onSelect: () => handlePrint(targets), disabled: !targets.length },
+              { label: `Print cards (${activeTargets.length})`, onSelect: () => printCards(activeTargets), disabled: !activeTargets.length },
+            ]} />
+          </div>
         </div>
 
         {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
@@ -284,6 +325,11 @@ export function Participants() {
             <table className="data-table">
               <thead>
                 <tr>
+                  <th className="w-8 px-3 py-2">
+                    <input type="checkbox" aria-label={`Select all ${filtered.length} shown`} checked={allTicked} disabled={!filtered.length}
+                      ref={(el) => { if (el) el.indeterminate = ticked.length > 0 && !allTicked; }}
+                      onChange={(e) => tick(filtered.map((p) => p.id), e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
+                  </th>
                   <SortHeader label="Participant" sortKey="full_name" sort={sort} onSort={toggle} defaultDirection="asc" className="px-3 py-2" />
                   <SortHeader label="Level" sortKey="current_level" sort={sort} onSort={toggle} className="px-3 py-2" />
                   <SortHeader label="This phase" sortKey="phase" sort={sort} onSort={toggle} className="px-3 py-2" />
@@ -300,7 +346,11 @@ export function Participants() {
                 ) : filtered.length === 0 ? (
                   <tr><td colSpan={columns}><EmptyState title={participants.length ? 'No participants match these filters.' : 'No participants yet.'} /></td></tr>
                 ) : pages.pageRows.map((p) => (
-                  <tr key={p.id} className="cursor-pointer hover:bg-[#f5f8fc]" onClick={() => navigate(`/fit-for-duty/participants/${p.id}`)}>
+                  <tr key={p.id} className={`cursor-pointer hover:bg-[#f5f8fc] ${selected.has(p.id) ? 'bg-[#f5f8fc]' : ''}`} onClick={() => navigate(`/fit-for-duty/participants/${p.id}`)}>
+                    <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" aria-label={`Select ${p.full_name}`} checked={selected.has(p.id)}
+                        onChange={(e) => tick([p.id], e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
+                    </td>
                     <td className="px-3 py-2">
                       <Link to={`/fit-for-duty/participants/${p.id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-gray-900 hover:text-brand hover:underline">{p.full_name}</Link>
                       <div className="text-xs text-gray-500"><span className="font-mono">{p.participant_code}</span>{[p.department_label, p.village].filter(Boolean).map((v) => ` · ${v}`).join('')}</div>
@@ -339,7 +389,10 @@ export function Participants() {
           {loading ? <LoadingState label="Loading participants…" /> : filtered.length === 0 ? (
             <EmptyState title="No participants match these filters." />
           ) : pages.pageRows.map((p) => (
-            <Link key={p.id} to={`/fit-for-duty/participants/${p.id}`} className="block rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm active:bg-gray-50">
+            <div key={p.id} className="relative">
+            <input type="checkbox" aria-label={`Select ${p.full_name}`} checked={selected.has(p.id)}
+              onChange={(e) => tick([p.id], e.target.checked)} className="absolute left-3.5 top-4 z-10 h-4 w-4 rounded border-gray-300" />
+            <Link to={`/fit-for-duty/participants/${p.id}`} className={`block rounded-xl border bg-white p-3.5 pl-10 shadow-sm active:bg-gray-50 ${selected.has(p.id) ? 'border-brand' : 'border-gray-200'}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate font-semibold text-gray-900">{p.full_name}</h3>
@@ -358,6 +411,7 @@ export function Participants() {
                 {p.screening.total > 0 && !p.screening.complete && <p className="mt-1 text-xs font-semibold text-amber-700">Screening {screeningText(p.screening)}</p>}
               </div>
             </Link>
+            </div>
           ))}
         </div>
         <Pager {...pages} />
@@ -371,32 +425,12 @@ export function Participants() {
           void load();
         }} />
       )}
-      {activating && isManager && (
-        <ParticipantBulkActivation participants={inactive} onClose={() => setActivating(false)} onActivated={(result) => {
-          setActivating(false);
-          const skipped = result.skipped ? ` ${result.skipped} already active or unavailable.` : '';
-          addToast(`Activated ${result.activated} participant(s).${skipped}`, 'success');
-          void load();
-        }} />
-      )}
       {updating && canRegister && (
-        <ParticipantUpdateSheet participants={participants} shown={filtered} onClose={() => setUpdating(false)} onUpdated={(result) => {
-          setUpdating(false);
+        <ParticipantUpdateSheet participants={participants} shown={updating} onClose={() => setUpdating(null)} onUpdated={(result) => {
+          setUpdating(null);
           addToast(`Updated ${result.updated} participant(s).`, 'success');
-          void load();
+          done();
         }} />
-      )}
-      {movingUp && isManager && (
-        <ParticipantSelectionDialog title="Move to LV1" description="Verified participants at LV0."
-          searchLabel="Search participants" actionLabel="Move to LV1" allowSelectAll participants={readyForLevel1}
-          onClose={() => setMovingUp(false)}
-          onSubmit={async (ids) => {
-            const result = await apiClient.post<{ moved: number; skipped: number }>('/public-health/participants/move-to-level-1', { participant_ids: ids });
-            setMovingUp(false);
-            const skipped = result.skipped ? ` ${result.skipped} no longer ready.` : '';
-            addToast(`Moved ${result.moved} participant(s) to LV1.${skipped}`, 'success');
-            void load();
-          }} />
       )}
       {adding && (
         <ParticipantForm

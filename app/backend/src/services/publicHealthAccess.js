@@ -33,3 +33,5 @@ const holds = (user, key) => user?.permissions?.[key] === true;
 export const isOfficer = (user) => holds(user, OFFICER);
 /** Bank details are for officers and data entry, who enter them. */
 export const seesBankDetails = (user) => holds(user, OFFICER) || holds(user, DATA_ENTRY);
+/** Allowances, holds and payments are for officers and view only, as pay runs are. */
+export const seesPay = (user) => holds(user, OFFICER) || holds(user, VIEWER);

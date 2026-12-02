@@ -215,11 +215,47 @@ export function clashingPayDates(paidDate) {
 
 /**
  * Whether a pay run includes a participant unless the officer says
- * otherwise: never at LV0, and not when sessions were held in the pay window
- * and they came to none.
+ * otherwise: never at LV0 or while their payment is held, and not when
+ * sessions were held in the pay window and they came to none.
  */
-export function paidByDefault(level, t) {
-  return level !== 'LV0' && !attendedNothing(t);
+export function paidByDefault(level, t, held = false) {
+  return level !== 'LV0' && !held && !attendedNothing(t);
+}
+
+/** What a pay run row pays: the allowance when included, plus any repayment of returned payments. */
+export function entryPays(entry) {
+  return (entry.active ? Number(entry.amount) : 0) + Number(entry.repayment || 0);
+}
+
+/** The last day of the financial year (1 July to 30 June) that `today` is in. */
+export function financialYearEnd(today) {
+  const [year, month] = String(today).split('-').map(Number);
+  return `${month >= 7 ? year + 1 : year}-06-30`;
+}
+
+/**
+ * The pay dates from `today` to the end of the financial year, a fortnight
+ * apart and in step with `anchor` (the latest pay run's date, or today).
+ */
+export function payDatesLeft(anchor, today) {
+  let date = anchor || today;
+  while (date < today) date = addDays(date, PAY_WINDOW_DAYS);
+  while (addDays(date, -PAY_WINDOW_DAYS) >= today) date = addDays(date, -PAY_WINDOW_DAYS);
+  const end = financialYearEnd(today);
+  const dates = [];
+  for (; date <= end; date = addDays(date, PAY_WINDOW_DAYS)) dates.push(date);
+  return dates;
+}
+
+/** `counts` scaled to add up to `target`, each keeping its share (largest remainder). */
+export function scaleCounts(counts, target) {
+  const total = counts.reduce((sum, n) => sum + n, 0);
+  if (!total) return counts.map(() => 0);
+  const exact = counts.map((n) => (n * target) / total);
+  const scaled = exact.map(Math.floor);
+  const short = target - scaled.reduce((sum, n) => sum + n, 0);
+  exact.map((x, i) => [x - scaled[i], i]).sort((a, b) => b[0] - a[0]).slice(0, short).forEach(([, i]) => { scaled[i] += 1; });
+  return scaled;
 }
 
 /**

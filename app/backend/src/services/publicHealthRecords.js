@@ -10,13 +10,27 @@
 import { pool } from '../db.js';
 import { PERMISSIONS } from '../config.js';
 import { decryptSecret } from './encryption.js';
-import { isOfficer, seesBankDetails } from './publicHealthAccess.js';
+import { isOfficer, seesBankDetails, seesPay } from './publicHealthAccess.js';
 import {
-  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, excusedOn, levelProgress, participantCode, phaseRule, readyLevel,
+  addDays, attendedNothing, bankDetailsComplete, cardLabel, departmentLabel, entryPays, excusedOn, levelProgress, participantCode, phaseRule, readyLevel,
   registrationMissing, screeningStatus, tally, verificationMissing,
 } from '../lib/fitForDutyRules.js';
 
-const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
+export const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
+
+/**
+ * The latest ABA batch generated from pay run `alias`, for a LEFT JOIN
+ * LATERAL. The batch records its pay run (metadata.period_id), so a review
+ * result is read from the batch, never copied onto the pay run.
+ */
+export const latestBatchOf = (alias) => `
+  SELECT ba.batch_id, ba.code, ba.stage, ba.stage_updated_at
+    FROM batch_archives ba
+   WHERE ba.workflow_type = 'public_health'
+     AND ba.deleted_at IS NULL
+     AND ba.transactions->>'period_id' = ${alias}.id::text
+   ORDER BY ba.created_at DESC
+   LIMIT 1`;
 
 
 /** The programme-wide settings: one row, read by the pay runs, the ABA upload and the level rule. */
@@ -173,9 +187,10 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     checkedItems(db, participantId),
   ]);
   const withBank = seesBankDetails(user);
+  const withPay = seesPay(user);
 
   return rows.map((row) => {
-    const { bank_account_enc, today: _today, card_code, ...rest } = row;
+    const { bank_account_enc, today: _today, card_code, payment_held_by: _heldBy, ...rest } = row;
     const bankAccount = decryptSecret(bank_account_enc);
     const mine = attended.get(row.id) || new Set();
     const away = excused.get(row.id) || [];
@@ -213,21 +228,51 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
     else {
       for (const key of ['bank_bsb', 'bank_account_name', 'email', 'portal', 'portal_last_login_at']) delete summary[key];
     }
+    if (!withPay) {
+      delete summary.payment_hold;
+      delete summary.payment_held_on;
+    }
     return summary;
   });
+}
+
+/**
+ * Every pay run a participant is in, newest first: what it paid them (or
+ * why not), where its ABA stands, and any payment returned by the bank.
+ */
+async function paymentsOf(db, participantId) {
+  const { rows } = await db.query(
+    `SELECT pp.id AS period_id, pp.paid_date, pp.status, b.stage AS review_stage,
+            e.level, e.active, e.amount, e.repayment, e.hold_reason, e.sessions_held, e.sessions_attended,
+            e.returned_on, e.returned_reason, rp.paid_date AS repaid_on
+       FROM public_health_period_entries e
+       JOIN public_health_pay_periods pp ON pp.id = e.period_id
+       LEFT JOIN public_health_pay_periods rp ON rp.id = e.repaid_in
+       LEFT JOIN LATERAL (${latestBatchOf('pp')}) b ON TRUE
+      WHERE e.participant_id = $1
+      ORDER BY pp.paid_date DESC`,
+    [participantId]
+  );
+  return rows.map(({ sessions_held: held, sessions_attended: attended, ...row }) => ({
+    ...row,
+    amount: Number(row.amount),
+    repayment: Number(row.repayment),
+    pays: entryPays(row),
+    no_attendance: held !== null && attendedNothing({ held, attended }),
+  }));
 }
 
 /**
  * One participant's full record: the summary plus every session attended,
  * the sessions missed so far this phase (not those they were excused from),
  * every level change, each item on the screening checklist with who verified
- * it, and their approved absences and medical exemptions (with the reason
- * for officers only).
+ * it, their approved absences and medical exemptions (with the reason for
+ * officers only), and, for those who see pay, their payments.
  */
 export async function loadParticipantRecord(db = pool, participantId, user = null) {
   const [summary] = await loadParticipantSummaries(db, { participantId, user });
   if (!summary) return null;
-  const [levels, attendance, phaseSessions, screening, absences] = await Promise.all([
+  const [levels, attendance, phaseSessions, screening, absences, payments] = await Promise.all([
     db.query(
       // Calendar days in Nauru: the UTC date of a morning change is the day before.
       `SELECT l.id, l.level, l.reason, l.notes, r.display_name AS changed_by,
@@ -269,6 +314,7 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
         ORDER BY x.starts_on DESC, x.approved_at DESC`,
       [participantId]
     ),
+    seesPay(user) ? paymentsOf(db, participantId) : null,
   ]);
   const came = new Set(attendance.rows.map((row) => row.session_id));
   const missed = phaseSessions.filter((s) => !came.has(s.id) && !excusedOn(absences.rows, s.held_on));
@@ -280,6 +326,7 @@ export async function loadParticipantRecord(db = pool, participantId, user = nul
     screening_checks: screening.rows,
     // A medical exemption's reason is for officers: others see only the days.
     absences: isOfficer(user) ? absences.rows : absences.rows.map(({ reason: _reason, ...rest }) => rest),
+    ...(payments ? { payments } : {}),
   };
 }
 

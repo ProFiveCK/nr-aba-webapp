@@ -140,6 +140,9 @@ export interface PublicHealthParticipant {
   level_since?: string | null;
   /** Paid each pay run at the current level. */
   allowance: number;
+  /** Why their payment is held, for those who see pay; null when it is not. */
+  payment_hold?: string | null;
+  payment_held_on?: string | null;
   last_attended_on: string | null;
   sessions_attended_total: number;
   /** Worked out by the server from attendance and the programme settings. */
@@ -202,6 +205,27 @@ export interface PublicHealthParticipantRecord extends PublicHealthParticipant {
   /** Every item on the current screening checklist, in order. */
   screening_checks: PublicHealthScreeningCheck[];
   absences: PublicHealthAbsence[];
+  /** Every pay run they are in, newest first, for those who see pay. */
+  payments?: PublicHealthPayment[];
+}
+
+/** One pay run's payment to a participant, or why there was none. */
+export interface PublicHealthPayment {
+  period_id: string;
+  paid_date: string;
+  status: PublicHealthPayPeriod['status'];
+  review_stage: PublicHealthPayPeriod['review_stage'];
+  level: PublicHealthTierCode;
+  active: boolean;
+  amount: number;
+  repayment: number;
+  /** The allowance when included, plus any repayment. */
+  pays: number;
+  hold_reason: string | null;
+  no_attendance: boolean;
+  returned_on: string | null;
+  returned_reason: string | null;
+  repaid_on: string | null;
 }
 
 /** A participant listed as a possible duplicate. */
@@ -281,6 +305,28 @@ export interface PublicHealthPayPeriod {
   review_comments?: string | null;
   created_at: string;
   updated_at: string;
+  /** With one pay run: the run before it, and who it pays differently. */
+  previous?: { id: string; paid_date: string } | null;
+  changes?: PublicHealthPayChange[];
+}
+
+/** Someone paid differently from the run before: before_level null when they were not in it, after_level null when they left. */
+export interface PublicHealthPayChange {
+  participant_id: string;
+  participant_code: string;
+  full_name: string;
+  before_level: PublicHealthTierCode | null;
+  before_amount: number;
+  after_level: PublicHealthTierCode | null;
+  after_amount: number;
+}
+
+/** What allowances will cost: participants at each level now, and that mix scaled to the expected number. */
+export interface PublicHealthProjection {
+  target: number;
+  year_end: string;
+  pay_dates_left: number;
+  levels: { code: PublicHealthTierCode; allowance: number; participants: number; at_target: number }[];
 }
 
 export interface PublicHealthPeriodEntry {
@@ -294,8 +340,17 @@ export interface PublicHealthPeriodEntry {
   sessions_held: number | null;
   sessions_attended: number | null;
   no_attendance: boolean;
+  hold_reason: string | null;
+  /** Payments the bank returned from earlier runs, paid again here. */
+  repayment: number;
+  /** The allowance when included, plus any repayment. */
+  pays: number;
+  returned_on: string | null;
+  returned_reason: string | null;
+  repaid_on: string | null;
   participant_code: string;
   full_name: string;
+  department_label: string | null;
   bank_bsb?: string | null;
   bank_account?: string | null;
   bank_account_name?: string | null;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, ClipboardList, Pencil, Printer, RefreshCw, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Ban, ClipboardList, Pencil, Printer, RefreshCw, TrendingUp } from 'lucide-react';
 import { apiClient } from '../../lib/api';
 import { useToast } from '../../contexts/useToast';
 import { useConfirm } from '../../contexts/useConfirm';
@@ -10,19 +10,20 @@ import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import { formatBSB } from '../../lib/utils';
 import {
-  ABSENCE_TEXT, LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveReason, money, percentText, phaseText, portalLink,
-  registrationGap, screeningText, share, useFitForDutyAccess,
+  ABSENCE_TEXT, LEVEL_CHANGE_TEXT, METHOD_TEXT, PORTAL_TEXT, ageFrom, attendedText, inactiveReason, money, payRunStatus, percentText, phaseText,
+  portalLink, registrationGap, screeningText, share, useFitForDutyAccess,
 } from '../../features/public-health/format';
-import { LevelBadge } from './fields';
+import { LevelBadge, ReasonDialog } from './fields';
 import { AttendanceMeter, QrCode } from './charts';
 import { LevelForm } from './LevelForm';
 import { ParticipantForm } from './ParticipantForm';
 import { printCards, printParticipantReport, printSignInSlip } from './printing';
 import type {
-  PublicHealthAbsence, PublicHealthParticipantRecord, PublicHealthPortalIssue, PublicHealthScreeningCheck, PublicHealthScreeningStatus,
+  PublicHealthAbsence, PublicHealthParticipantRecord, PublicHealthPayment, PublicHealthPortalIssue, PublicHealthScreeningCheck,
+  PublicHealthScreeningStatus,
 } from '../../features/public-health/types';
 
-type Dialog = 'level' | 'edit' | 'absence';
+type Dialog = 'level' | 'edit' | 'absence' | 'hold';
 
 /**
  * One participant: where they stand (level, this phase, ready to move up),
@@ -111,6 +112,10 @@ export function ParticipantProfile() {
     if (!(await confirm({ title: 'Remove?', message: `${ABSENCE_TEXT[absence.kind]}, ${formatDate(absence.starts_on)} – ${formatDate(absence.ends_on)}. Sessions missed in it will count again.`, confirmLabel: 'Remove', tone: 'danger' }))) return;
     await act(() => apiClient.delete<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/absences/${absence.id}`), 'Removed.');
   };
+  const releaseHold = async () => {
+    if (!(await confirm({ title: 'Release payment?', message: `${record.full_name} is paid again from the next pay run, drafts included.`, confirmLabel: 'Release' }))) return;
+    await act(() => apiClient.delete<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/payment-hold`), 'Payment released.');
+  };
   const reissue = async () => {
     if (!(await confirm({ title: 'Replace card?', message: `${record.full_name} gets a new card code. The old card stops working.`, confirmLabel: 'Replace card', tone: 'danger' }))) return;
     await act(() => apiClient.post<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/card`), 'New card issued. Print it.');
@@ -165,6 +170,7 @@ export function ParticipantProfile() {
           </div>
           <div className="flex flex-wrap gap-2 lg:max-w-md lg:justify-end">
             {isManager && <button onClick={() => setDialog('level')} className="toolbar-button">Change level</button>}
+            {isManager && !record.payment_hold && <button onClick={() => setDialog('hold')} className="toolbar-button">Hold payment</button>}
             {canRegister && <button onClick={() => setDialog('edit')} className="toolbar-button"><Pencil size={15} aria-hidden="true" />Edit details</button>}
             <button onClick={() => printParticipantReport(record, { showAllowance: seesPay })} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print</button>
           </div>
@@ -179,6 +185,11 @@ export function ParticipantProfile() {
         </dl>
       </section>
 
+      {seesPay && record.payment_hold && (
+        <Banner tone="bad" icon={<Ban size={20} aria-hidden="true" />} title={`Payment held · ${record.payment_hold}`}
+          detail={`Since ${formatDate(record.payment_held_on)}`}
+          action={isManager && <button onClick={releaseHold} className="toolbar-button">Release</button>} />
+      )}
       {record.ready_level && (
         <Banner tone="good" icon={<TrendingUp size={20} aria-hidden="true" />}
           title={`Ready for ${record.ready_level}`}
@@ -309,6 +320,13 @@ export function ParticipantProfile() {
               </div>
             )}
           </section>
+
+          {record.payments && (
+            <section className="app-panel p-5 sm:p-6">
+              <SectionHead title="Payments" />
+              {!record.payments.length ? <p className="mt-3 text-sm text-gray-600">None yet.</p> : <Payments payments={record.payments} />}
+            </section>
+          )}
         </div>
 
         <div className="min-w-0 space-y-5">
@@ -399,6 +417,13 @@ export function ParticipantProfile() {
 
       {dialog === 'level' && <LevelForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
       {dialog === 'edit' && <ParticipantForm participant={record} onSaved={setRecord} onClose={() => setDialog(null)} />}
+      {dialog === 'hold' && (
+        <ReasonDialog title="Hold payment" onClose={() => setDialog(null)} onSave={async (reason) => {
+          setRecord(await apiClient.put<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/payment-hold`, { reason }));
+          setDialog(null);
+          addToast('Payment held.', 'success');
+        }} />
+      )}
       {dialog === 'absence' && (
         <AbsenceDialog onClose={() => setDialog(null)} onSave={async (absence) => {
           const updated = await apiClient.post<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/absences`, absence);
@@ -425,6 +450,54 @@ export function ParticipantProfile() {
           </ModalActions>
         </Modal>
       )}
+    </div>
+  );
+}
+
+/** Why a pay run paid them nothing. */
+function notPaidText(p: PublicHealthPayment) {
+  if (p.hold_reason) return `Held: ${p.hold_reason}`;
+  if (p.level === 'LV0') return 'LV0';
+  return p.no_attendance ? 'No attendance' : 'Left out';
+}
+
+function Payments({ payments }: { payments: PublicHealthPayment[] }) {
+  return (
+    <div className="data-table-wrap mt-3">
+      <div className="data-table-scroll relative max-h-[480px]">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th className="px-3 py-2">Pay date</th>
+              <th className="px-3 py-2">Level</th>
+              <th className="px-3 py-2 text-right">Amount</th>
+              <th className="px-3 py-2">Pay run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {payments.map((p) => {
+              const status = payRunStatus(p);
+              return (
+                <tr key={p.period_id}>
+                  <td className="whitespace-nowrap px-3 py-2 font-medium tabular-nums text-gray-900">{formatDate(p.paid_date)}</td>
+                  <td className="px-3 py-2"><LevelBadge level={p.level} /></td>
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {p.pays > 0 ? money(p.pays) : <span className="text-gray-500">Not paid</span>}
+                    {p.repayment > 0 && <div className="text-xs text-gray-600">incl. {money(p.repayment)} repayment</div>}
+                    {p.pays === 0 && <div className="text-xs text-gray-500">{notPaidText(p)}</div>}
+                    {p.returned_on && (
+                      <div className="text-xs font-semibold text-rose-700">
+                        Returned: {p.returned_reason} · {p.repaid_on ? `repaid ${formatDate(p.repaid_on)}` : 'to repay'}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${status.className}`}>{status.label}</span></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

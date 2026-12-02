@@ -68,6 +68,18 @@ export function formatBsbInput(value: string): string {
 
 export const money = (value: number | null | undefined) => formatCurrency(Number(value || 0));
 
+/** What a pay run row pays: the allowance when included, plus any repayment (entryPays on the server). */
+export const paysOf = (e: { active: boolean; amount: number | string; repayment?: number | string | null }) =>
+  (e.active ? Number(e.amount) : 0) + Number(e.repayment || 0);
+
+/** Where a pay run stands: a draft, or the review of the ABA generated from it. */
+export function payRunStatus(p: { status: string; review_stage?: string | null }): { label: string; className: string } {
+  if (p.status === 'draft') return { label: 'Draft', className: 'bg-gray-100 text-gray-600' };
+  if (p.review_stage === 'approved') return { label: 'Approved', className: 'bg-emerald-50 text-emerald-700' };
+  if (p.review_stage === 'rejected') return { label: 'Rejected', className: 'bg-rose-50 text-rose-700' };
+  return { label: 'Awaiting review', className: 'bg-amber-50 text-amber-700' };
+}
+
 /** Whole years between a date of birth and today. */
 export function ageFrom(dateOfBirth: string | null | undefined, today = new Date()): number | null {
   if (!dateOfBirth) return null;

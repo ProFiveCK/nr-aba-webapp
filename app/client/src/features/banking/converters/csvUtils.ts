@@ -101,3 +101,9 @@ export function cleanCsvValue(value: unknown): string {
         .replace(/"/g, '')
         .replace(/,/g, '');
 }
+
+/** Amount size only, ignoring signs, currency symbols and Cr/Dr text: the column decides the sign. */
+export function parseUnsignedAmount(value: unknown): number {
+    const numeric = Number(String(value ?? '').replace(/[^0-9.]/g, ''));
+    return Number.isFinite(numeric) ? numeric : 0;
+}

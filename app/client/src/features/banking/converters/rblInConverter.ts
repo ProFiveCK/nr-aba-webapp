@@ -1,4 +1,4 @@
-import { cleanCsvValue, parseCsvText } from './csvUtils';
+import { cleanCsvValue, parseCsvText, parseUnsignedAmount } from './csvUtils';
 
 export interface FmisBuildResult {
     content: string;
@@ -37,8 +37,8 @@ const SUMMARY_LABEL = 'Statement Summary';
  *      Statement Summary
  *
  * Transaction Code rules:
- *  Withdrawal row -> TCD = CHQ
- *  Deposit row    -> TCD = DEP  (amount stored as negative)
+ *  Withdrawal row -> TCD = CHQ  (amount always positive)
+ *  Deposit row    -> TCD = DEP  (amount always negative)
  */
 export function convertRblInCsvToFmis(text: string): FmisBuildResult {
     const stripped = String(text || '').replace(/^\uFEFF/, '');
@@ -92,18 +92,18 @@ export function convertRblInCsvToFmis(text: string): FmisBuildResult {
         const transactionDate = convertDate(row[0] ?? '');
         const details = cleanCsvValue(row[1] ?? '');
         const chequeId = cleanCsvValue(row[2] ?? '');
-        const withdrawal = cleanAmount(row[4] ?? '');
-        const deposit = cleanAmount(row[5] ?? '');
+        const withdrawal = parseUnsignedAmount(row[4]);
+        const deposit = parseUnsignedAmount(row[5]);
 
         let tcd = '';
         let amount = '';
         if (withdrawal) {
             tcd = 'CHQ';
-            amount = withdrawal;
+            amount = withdrawal.toFixed(2);
             debitCount += 1;
         } else if (deposit) {
             tcd = 'DEP';
-            amount = negativeAmount(deposit);
+            amount = (-deposit).toFixed(2);
             creditCount += 1;
         } else {
             skippedRows += 1;
@@ -135,27 +135,8 @@ export function convertRblInCsvToFmis(text: string): FmisBuildResult {
     };
 }
 
-function cleanAmount(value: unknown): string {
-    return String(value || '')
-        .trim()
-        .replace(/"/g, '')
-        .replace(/,/g, '')
-        .replace(/₹/g, '')
-        .trim();
-}
-
 function convertDate(value: unknown): string {
     const raw = String(value || '').trim().replace(/"/g, '');
-    if (raw.length === 10 && (raw[2] === '/' || raw[2] === '-') && (raw[5] === '/' || raw[5] === '-')) {
-        return `${raw.slice(0, 2)}/${raw.slice(3, 5)}/${raw.slice(6, 10)}`;
-    }
-    return raw;
-}
-
-function negativeAmount(amount: string): string {
-    const numeric = Number(amount);
-    if (Number.isFinite(numeric)) {
-        return (numeric * -1).toFixed(2);
-    }
-    return amount;
+    const match = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    return match ? `${match[1].padStart(2, '0')}/${match[2].padStart(2, '0')}/${match[3]}` : raw;
 }

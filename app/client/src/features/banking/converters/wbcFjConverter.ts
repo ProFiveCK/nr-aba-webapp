@@ -1,4 +1,4 @@
-import { cleanCsvValue, parseCsvText } from './csvUtils';
+import { cleanCsvValue, parseCsvText, parseUnsignedAmount } from './csvUtils';
 
 export interface FmisBuildResult {
     content: string;
@@ -51,18 +51,18 @@ export function convertWbcFjCsvToFmis(text: string): FmisBuildResult {
         const accountNumber = cleanCsvValue(row[1] ?? '');
         const dateFormatted = convertWbcFjDate(row[3] ?? '');
         const narration = cleanCsvValue(row[4] ?? '');
-        const debitRaw = cleanCsvValue(row[5] ?? '');
-        const creditRaw = cleanCsvValue(row[6] ?? '');
+        const debit = parseUnsignedAmount(row[5]);
+        const credit = parseUnsignedAmount(row[6]);
 
         let tcd = '';
         let amount = '';
-        if (debitRaw) {
+        if (debit) {
             tcd = 'C001';
-            amount = normalizeWbcAmount(debitRaw, false);
+            amount = debit.toFixed(2);
             debitCount += 1;
-        } else if (creditRaw) {
+        } else if (credit) {
             tcd = 'D001';
-            amount = normalizeWbcAmount(creditRaw, true);
+            amount = (-credit).toFixed(2);
             creditCount += 1;
         } else {
             skippedRows += 1;
@@ -92,19 +92,6 @@ function convertWbcFjDate(value: unknown): string {
     const raw = cleanCsvValue(value);
     if (raw.length === 8 && /^\d{8}$/.test(raw)) {
         return `${raw.slice(0, 2)}/${raw.slice(2, 4)}/${raw.slice(4, 8)}`;
-    }
-    return raw;
-}
-
-function normalizeWbcAmount(value: unknown, negate: boolean): string {
-    const raw = String(value || '')
-        .trim()
-        .replace(/"/g, '')
-        .replace(/,/g, '');
-    const numeric = Number(raw);
-    if (Number.isFinite(numeric)) {
-        const adjusted = negate ? numeric * -1 : numeric;
-        return adjusted.toFixed(2);
     }
     return raw;
 }

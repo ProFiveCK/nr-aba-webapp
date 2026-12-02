@@ -232,6 +232,8 @@ export async function loadParticipantSummaries(db = pool, { participantId = null
       delete summary.payment_hold;
       delete summary.payment_held_on;
     }
+    // Why someone left is for officers, as the reason for an absence is.
+    if (!isOfficer(user)) delete summary.withdrawal_reason;
     return summary;
   });
 }

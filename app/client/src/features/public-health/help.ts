@@ -55,7 +55,9 @@ export const HELP_TOPICS: HelpTopic[] = [
           '**Settings → Programme settings:** Expected participants (640).',
           '**Settings → Levels:** the allowance per fortnight for LV1 to LV3, and for every level the phase length in weeks and the attendance needed (%). LV0 is never paid.',
           '**Settings → Screening checklist:** each item the clinical lead names. Until there is one, a complete registration counts as verified.',
-          '**Programmes → Add programme:** one per activity, with when, where and points per session (10). Tick **Check-out** only where it is needed.',
+          '**Programmes → Add programme:** one per activity, with its category, when, where and points per session (10). Tick **Check-out** only where it is needed.',
+          '**Calendar → Plan sessions:** each programme\'s sessions.',
+          '**Settings → Objectives:** each objective, what measures it and the target.',
           '**Logins:** add your staff.',
           '**Participants:** register or import everyone, then **Print cards**.',
           'Run one small session end to end before the first large one.',
@@ -157,9 +159,45 @@ export const HELP_TOPICS: HelpTopic[] = [
         heading: 'Leaving the programme',
         who: OFFICER,
         points: [
-          '**Deactivate participant** (on the record) leaves them out of new pay runs and stops their card. **Reactivate** brings them back.',
+          '**Deactivate participant** (on the record), with the reason they are leaving, leaves them out of new pay runs and stops their card. **Reactivate** brings them back.',
           '**Delete participant** only works for someone with no attendance and no pay runs.',
         ],
+      },
+    ],
+  },
+  {
+    id: 'calendar',
+    title: 'Calendar',
+    who: ['seesProgramme'],
+    parts: [
+      {
+        points: [
+          '**Calendar** shows each week or month\'s sessions: time, programme and venue, and the attendance against its target.',
+          'Select a session for its officer, instructor, capacity and target.',
+        ],
+      },
+      {
+        heading: 'Planning sessions',
+        who: OFFICER,
+        steps: [
+          '**Plan sessions**: the programme and date. For a regular session, tick **Repeat weekly**, choose the days and the last date.',
+          'Add the time, venue, responsible officer, instructor, capacity and attendance target.',
+          'Planning the same days again changes their details.',
+        ],
+      },
+      {
+        heading: 'Changes',
+        who: OFFICER,
+        points: [
+          '**Edit** a session to change its time, venue or people, or move it to another day before anyone has attended.',
+          '**Cancel session** with a reason. It counts against no one. **Reinstate** brings it back.',
+          '**Delete** removes one planned by mistake.',
+        ],
+      },
+      {
+        heading: 'On the day',
+        who: ['canTakeAttendance'],
+        text: 'Select today\'s session, then **Open register**. A cancelled session cannot take attendance.',
       },
     ],
   },
@@ -336,6 +374,16 @@ export const HELP_TOPICS: HelpTopic[] = [
           'By month: sessions, check-ins and people attended.',
         ],
       },
+      {
+        heading: 'Monitoring',
+        text: '**Monitoring** evaluates the programme over a period you choose.',
+        points: [
+          '**Objectives**: each against its target, met or not.',
+          '**Participation** is the share of participants who attended at least once; **attendance** the share of sessions they attended; **retention** the share who did not leave.',
+          '**Phases by level**: phases completed, passed, and people moved up.',
+          '**By department** and **by month**, with a chart of the monthly trend.',
+        ],
+      },
     ],
   },
   {
@@ -379,6 +427,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         heading: 'Each month',
         who: OFFICER,
         points: [
+          'The Calendar for the month ahead.',
           'The Dashboard for the month and by department.',
           'The possible duplicates.',
         ],

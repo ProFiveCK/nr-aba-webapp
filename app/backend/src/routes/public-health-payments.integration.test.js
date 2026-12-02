@@ -174,7 +174,7 @@ describe('Fit for Duty payments', { skip: skipWithoutDatabase }, () => {
     assert.equal((await run(first)).previous, null);
 
     await placeAt(promoted, 'LV2');
-    assert.equal((await call('PATCH', `/participants/${leaving}`, { status: 'inactive' })).status, 200);
+    assert.equal((await call('PATCH', `/participants/${leaving}`, { status: 'inactive', withdrawal_reason: 'Retired' })).status, 200);
     const joined = await participant('Joined Person');
     const second = await run(await payRun('2026-12-04'));
     assert.equal(second.previous.paid_date, '2026-11-20');

@@ -6,6 +6,7 @@ import { useToast } from '../../contexts/useToast';
 import { EmptyState, LoadingState } from '../../components/Ui';
 import { formatDate, todayIsoDate } from '../../lib/date';
 import { useKeptScans } from '../../features/public-health/offlineScans';
+import { byTime, sessionTime } from '../../features/public-health/calendar';
 import { prepareSound } from './scanner';
 import type { PublicHealthProgramme, PublicHealthSession } from '../../features/public-health/types';
 
@@ -30,7 +31,13 @@ export function CheckIn() {
       apiClient.get<PublicHealthProgramme[]>('/public-health/programmes'),
       apiClient.get<PublicHealthSession[]>(`/public-health/sessions?from=${date}&to=${date}`),
     ])
-      .then(([p, s]) => { setProgrammes((p || []).filter((x) => x.active)); setToday(s || []); })
+      .then(([p, s]) => {
+        // Programmes on today's calendar first, by start time.
+        const sessions = (s || []).sort(byTime);
+        const order = (x: PublicHealthProgramme) => { const i = sessions.findIndex((t) => t.programme_id === x.id); return i < 0 ? sessions.length : i; };
+        setProgrammes((p || []).filter((x) => x.active).sort((a, b) => order(a) - order(b)));
+        setToday(sessions);
+      })
       .catch((err) => addToast((err as Error)?.message || 'Programmes could not be loaded.', 'error'))
       .finally(() => setLoading(false));
   }, [addToast]);
@@ -64,19 +71,21 @@ export function CheckIn() {
         <ul className="mt-4 space-y-2">
           {programmes.map((p) => {
             const open = today.find((s) => s.programme_id === p.id);
+            const cancelled = Boolean(open?.cancelled_at);
+            const when = open?.planned ? [sessionTime(open), open.location] : [p.schedule, p.location];
             return (
               <li key={p.id}>
                 <button
                   onClick={() => start(p)}
-                  disabled={Boolean(opening)}
+                  disabled={Boolean(opening) || cancelled}
                   className="flex w-full items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-4 text-left shadow-sm transition hover:border-[#9bb5dc] hover:bg-[#f5f8fc] active:bg-[#eef3fb] disabled:opacity-60"
                 >
                   <ScanLine size={22} className="shrink-0 text-brand" aria-hidden="true" />
                   <span className="min-w-0 flex-1">
-                    <span className="block font-semibold text-gray-900">{p.name}</span>
-                    <span className="block truncate text-xs text-gray-500">{[p.schedule, p.location].filter(Boolean).join(' · ')}</span>
+                    <span className={`block font-semibold ${cancelled ? 'text-gray-400 line-through' : 'text-gray-900'}`}>{p.name}</span>
+                    <span className="block truncate text-xs text-gray-500">{cancelled ? 'Cancelled' : when.filter(Boolean).join(' · ')}</span>
                   </span>
-                  {open && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200">{open.attended} in</span>}
+                  {open && open.attended > 0 && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200">{open.attended} in</span>}
                   {opening === p.id ? <span className="text-xs text-gray-500">Opening…</span> : <ChevronRight size={18} className="text-gray-400" aria-hidden="true" />}
                 </button>
               </li>

@@ -1,7 +1,9 @@
 import { useAuth } from '../../contexts/useAuth';
 import { formatCurrency } from '../../lib/utils';
 import { formatDate } from '../../lib/date';
-import type { AttendanceTally, PublicHealthParticipant, PublicHealthPhase, PublicHealthProgramme, PublicHealthTierCode } from './types';
+import type {
+  AttendanceTally, PublicHealthIndicator, PublicHealthParticipant, PublicHealthPhase, PublicHealthProgramme, PublicHealthTierCode,
+} from './types';
 
 /**
  * Display helpers shared by the Fit for Duty screens and printouts. They only
@@ -30,6 +32,33 @@ export function useFitForDutyAccess() {
     canManageLogins: holds('public_health_logins'),
   };
 }
+
+/** What each objective can be measured by, and whether it is a rate. */
+export const INDICATORS: Record<PublicHealthIndicator, { label: string; rate: boolean }> = {
+  participants: { label: 'Participants', rate: false },
+  participation: { label: 'Participation rate', rate: true },
+  attendance: { label: 'Attendance rate', rate: true },
+  retention: { label: 'Retention rate', rate: true },
+  pass_rate: { label: 'Phase pass rate', rate: true },
+  sessions: { label: 'Sessions held', rate: false },
+};
+
+/** A rate as 67%, or a dash when there was nothing to count. */
+export const rateText = (value: number | null | undefined) => (value === null || value === undefined ? '—' : `${value}%`);
+
+/** An indicator's value as it reads: 67% for a rate, 640 for a count. */
+export const indicatorText = (indicator: PublicHealthIndicator, value: number | null) =>
+  (INDICATORS[indicator].rate ? rateText(value) : value === null ? '—' : String(value));
+
+/** This calendar year in Nauru, the reports' first period. */
+export function thisYear() {
+  const year = new Intl.DateTimeFormat('en', { timeZone: 'Pacific/Nauru', year: 'numeric' }).format(new Date());
+  return { from: `${year}-01-01`, to: `${year}-12-31` };
+}
+
+/** The programme categories already in use, for choosing one again. */
+export const categoriesOf = (programmes: PublicHealthProgramme[]) =>
+  [...new Set(programmes.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort();
 
 /** Why an inactive participant is inactive; null when they are active. */
 export function inactiveReason(participant: PublicHealthParticipant) {

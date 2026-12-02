@@ -1456,6 +1456,26 @@ export async function initSchema() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_ph_entries_participant ON public_health_period_entries(participant_id)');
 
+    // The calendar. A programme has a category; a session can be planned
+    // ahead with its time, venue, officer, instructor, capacity and
+    // attendance target, and cancelled with a reason. Only attendance makes a
+    // session count, so planned and cancelled sessions count against no one.
+    await client.query('ALTER TABLE public_health_programmes ADD COLUMN IF NOT EXISTS category TEXT');
+    await client.query(`
+      ALTER TABLE public_health_sessions
+        ADD COLUMN IF NOT EXISTS starts_at TIME,
+        ADD COLUMN IF NOT EXISTS ends_at TIME,
+        ADD COLUMN IF NOT EXISTS venue TEXT,
+        ADD COLUMN IF NOT EXISTS officer TEXT,
+        ADD COLUMN IF NOT EXISTS instructor TEXT,
+        ADD COLUMN IF NOT EXISTS capacity INTEGER CHECK (capacity > 0),
+        ADD COLUMN IF NOT EXISTS target INTEGER CHECK (target > 0),
+        ADD COLUMN IF NOT EXISTS planned BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS cancelled_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS cancel_reason TEXT
+    `);
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id BIGSERIAL PRIMARY KEY,
@@ -1499,6 +1519,35 @@ export async function initSchema() {
         FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only()
     `);
     await purgeHealthAudit(client);
+
+    // Fit for Duty monitoring. A participant who leaves keeps the day and the
+    // reason, for retention and withdrawal rates; those deactivated before
+    // this take the day from the audit trail. Objectives are measured
+    // against what the system counts (fitForDutyMonitoring.js).
+    await client.query(`
+      ALTER TABLE public_health_participants
+        ADD COLUMN IF NOT EXISTS withdrawn_on DATE,
+        ADD COLUMN IF NOT EXISTS withdrawal_reason TEXT
+    `);
+    await client.query(`
+      UPDATE public_health_participants p
+         SET withdrawn_on = (
+           SELECT max((a.created_at AT TIME ZONE 'Pacific/Nauru')::date) FROM audit_log a
+            WHERE a.entity_type = 'public_health_participant' AND a.entity_id = p.id::text
+              AND (a.action = 'public_health.participant.deactivated'
+                OR (a.action = 'public_health.participant.updated' AND a.after->>'status' = 'inactive')))
+       WHERE p.status = 'inactive' AND p.withdrawn_on IS NULL
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public_health_objectives (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        objective TEXT NOT NULL,
+        indicator TEXT NOT NULL CHECK (indicator IN ('participants', 'participation', 'attendance', 'retention', 'pass_rate', 'sessions')),
+        target NUMERIC(10,2) NOT NULL CHECK (target >= 0),
+        created_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS login_attempts (

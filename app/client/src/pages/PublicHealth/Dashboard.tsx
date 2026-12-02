@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AustralianDateInput } from '../../components/AustralianDateInput';
 import { Button, EmptyState, LoadingState, Modal, ModalActions } from '../../components/Ui';
-import { LEVELS, useFitForDutyAccess } from '../../features/public-health/format';
+import { LEVELS, thisYear, useFitForDutyAccess } from '../../features/public-health/format';
 import type { PublicHealthTierCode } from '../../features/public-health/types';
 import { apiClient } from '../../lib/api';
 import { formatDate, isCalendarDate } from '../../lib/date';
@@ -56,11 +56,6 @@ function monthName(month: string) {
   return new Date(Date.UTC(year, number - 1, 1)).toLocaleDateString('en-AU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
-function defaultPeriod(): ReportingPeriod {
-  const year = new Intl.DateTimeFormat('en', { timeZone: 'Pacific/Nauru', year: 'numeric' }).format(new Date());
-  return { from: year + '-01-01', to: year + '-12-31' };
-}
-
 function departmentName(department: Department) {
   if (!department.department_code) return 'Unassigned department';
   return [department.department_code, department.department_name].filter(Boolean).join(' · ');
@@ -68,7 +63,7 @@ function departmentName(department: Department) {
 
 export function Dashboard() {
   const { isManager } = useFitForDutyAccess();
-  const [period, setPeriod] = useState(defaultPeriod);
+  const [period, setPeriod] = useState(thisYear);
   const [draft, setDraft] = useState(period);
   const [result, setResult] = useState<{ report: DashboardReport; error?: never } | { error: string; report?: never } | null>(null);
   const [departmentSearch, setDepartmentSearch] = useState('');

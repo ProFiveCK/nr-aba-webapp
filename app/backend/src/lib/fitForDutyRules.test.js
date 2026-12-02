@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import {
   addDays, attendedNothing, bankDetailsComplete, cardLabel, clashingPayDates, duplicatesOf, levelProgress, nameKey, newCardCode, nextLevel,
-  entryPays, financialYearEnd, paidByDefault, payDatesLeft, phaseRule, pointsNeeded, possibleDuplicates, scaleCounts,
+  entryPays, financialYearEnd, paidByDefault, payDatesLeft, phaseRule, plannedDates, pointsNeeded, possibleDuplicates, scaleCounts,
   payWindow, phaseMet, readCardCode, readyLevel, registrationMissing, screeningStatus, tally, verificationMissing,
 } from './fitForDutyRules.js';
 
@@ -255,6 +255,13 @@ describe('pay', () => {
     assert.equal(left.length, 15);
     assert.deepEqual(payDatesLeft('2027-01-15', '2026-12-02').slice(0, 1), ['2026-12-04'], 'a later draft still counts the dates before it');
     assert.equal(payDatesLeft(null, '2027-06-30').length, 1);
+  });
+
+  test('a programme meets once, or on its weekdays up to the last day', () => {
+    assert.deepEqual(plannedDates('2027-02-15'), ['2027-02-15']);
+    // Mondays and Thursdays from Monday 15 February to Monday 1 March 2027.
+    assert.deepEqual(plannedDates('2027-02-15', '2027-03-01', [1, 4]), ['2027-02-15', '2027-02-18', '2027-02-22', '2027-02-25', '2027-03-01']);
+    assert.deepEqual(plannedDates('2027-02-15', '2027-02-20', [0]), []);
   });
 
   test('a level mix scales to the target and still adds up to it', () => {

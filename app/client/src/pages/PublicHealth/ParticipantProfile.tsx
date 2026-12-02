@@ -23,7 +23,7 @@ import type {
   PublicHealthScreeningStatus,
 } from '../../features/public-health/types';
 
-type Dialog = 'level' | 'edit' | 'absence' | 'hold';
+type Dialog = 'level' | 'edit' | 'absence' | 'hold' | 'leave';
 
 /**
  * One participant: where they stand (level, this phase, ready to move up),
@@ -80,15 +80,10 @@ export function ParticipantProfile() {
     }
   };
 
-  const setActive = async (active: boolean) => {
-    if (!active && !(await confirm({ title: 'Deactivate participant?', message: `${record.full_name} will be left out of new pay runs and their card will stop working. They can be reactivated.`, confirmLabel: 'Deactivate', tone: 'danger' }))) return;
-    await act(
-      () => (active
-        ? apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}`, { status: 'active' })
-        : apiClient.delete(`/public-health/participants/${record.id}`)),
-      active ? `${record.full_name} reactivated.` : `${record.full_name} deactivated.`
-    );
-  };
+  const reactivate = () => act(
+    () => apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}`, { status: 'active' }),
+    `${record.full_name} reactivated.`
+  );
   const deleteParticipant = async () => {
     const confirmed = await confirm({
       title: 'Delete participant?',
@@ -197,8 +192,9 @@ export function ParticipantProfile() {
         />
       )}
       {inactive && (
-        <Banner tone="neutral" title={`Inactive · ${inactive}`}
-          action={isManager && <button onClick={() => setActive(true)} className="toolbar-button">Reactivate</button>} />
+        <Banner tone="neutral" title={`Inactive · ${record.withdrawal_reason || inactive}`}
+          detail={record.withdrawn_on ? `Since ${formatDate(record.withdrawn_on)}` : undefined}
+          action={isManager && <button onClick={reactivate} className="toolbar-button">Reactivate</button>} />
       )}
       {record.status === 'active' && record.not_attending && (
         <Banner tone="warn" icon={<AlertTriangle size={20} aria-hidden="true" />} title="No attendance in the last 2 weeks" />
@@ -386,8 +382,8 @@ export function ParticipantProfile() {
             {isManager && (
               <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-gray-100 pt-3">
                 {record.status === 'active'
-                  ? <button onClick={() => setActive(false)} className="text-xs font-semibold text-rose-700 hover:underline">Deactivate participant</button>
-                  : <button onClick={() => setActive(true)} className="text-xs font-semibold text-brand hover:underline">Reactivate participant</button>}
+                  ? <button onClick={() => setDialog('leave')} className="text-xs font-semibold text-rose-700 hover:underline">Deactivate participant</button>
+                  : <button onClick={reactivate} className="text-xs font-semibold text-brand hover:underline">Reactivate participant</button>}
                 <button onClick={deleteParticipant} disabled={deleting} className="text-xs font-semibold text-rose-700 hover:underline disabled:opacity-50">
                   {deleting ? 'Deleting…' : 'Delete participant'}
                 </button>
@@ -422,6 +418,13 @@ export function ParticipantProfile() {
           setRecord(await apiClient.put<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}/payment-hold`, { reason }));
           setDialog(null);
           addToast('Payment held.', 'success');
+        }} />
+      )}
+      {dialog === 'leave' && (
+        <ReasonDialog title={`Deactivate ${record.full_name}`} onClose={() => setDialog(null)} onSave={async (reason) => {
+          setRecord(await apiClient.patch<PublicHealthParticipantRecord>(`/public-health/participants/${record.id}`, { status: 'inactive', withdrawal_reason: reason }));
+          setDialog(null);
+          addToast(`${record.full_name} deactivated.`, 'success');
         }} />
       )}
       {dialog === 'absence' && (

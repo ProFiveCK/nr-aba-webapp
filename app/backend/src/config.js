@@ -113,6 +113,15 @@ export const PERMISSIONS = {
   // not applicable. Sees participants as attendance staff do, without bank
   // details; officers can hold it too.
   PUBLIC_HEALTH_VERIFY: 'public_health_verify',
+  // Managers who follow the programme: every list and report, no changes and
+  // no bank details.
+  PUBLIC_HEALTH_VIEW: 'public_health_view',
+  // Data entry: register participants and update their details, bank details
+  // included. Not levels, status, pay runs or settings.
+  PUBLIC_HEALTH_REGISTER: 'public_health_register',
+  // The programme's own administrator: creates and changes Fit for Duty-only
+  // logins (routes/public-health-logins.js). Only an Administrator grants it.
+  PUBLIC_HEALTH_LOGINS: 'public_health_logins',
   ADMIN: 'admin',
   // App-level access. A single `role` column could not express someone who is
   // simultaneously an ABA preparer, a reviewer and a banking officer; these can
@@ -178,8 +187,11 @@ export const CAPABILITY_CATALOGUE = [
       { key: PERMISSIONS.PUBLIC_HEALTH_ACCESS, label: 'Open the Fit for Duty app' },
       { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants, programmes, levels and pay runs' },
       { key: PERMISSIONS.PUBLIC_HEALTH_ASSESS, label: 'Take attendance (no bank details or pay runs)' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_REGISTER, label: 'Register and update participants' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_VIEW, label: 'View only (no changes, no bank details)' },
       { key: PERMISSIONS.PUBLIC_HEALTH_VERIFY, label: 'Verify health screening' },
       { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review Fit for Duty payment batches' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_LOGINS, label: 'Manage Fit for Duty logins' },
     ],
   },
   {

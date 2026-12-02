@@ -64,7 +64,7 @@ function columnIndex(header: string[], exact: string[], partial: string[] = [], 
 export function Participants() {
   const { addToast } = useToast();
   const navigate = useNavigate();
-  const { isManager } = useFitForDutyAccess();
+  const { isManager, canRegister, seesPay } = useFitForDutyAccess();
   const [participants, setParticipants] = useState<PublicHealthParticipant[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -133,7 +133,7 @@ export function Participants() {
   // Screening shows once officers have set up a checklist.
   const hasScreening = participants.some((p) => p.screening.total > 0);
   const columns = hasScreening ? 8 : 7;
-  const tileColumns = TILE_COLUMNS[4 + (isManager ? 1 : 0) + (hasScreening ? 1 : 0)];
+  const tileColumns = TILE_COLUMNS[4 + (canRegister ? 1 : 0) + (hasScreening ? 1 : 0)];
 
   const selectFocus = (next: Focus) => {
     setStatusFilter('active');
@@ -189,11 +189,11 @@ export function Participants() {
     const rows = filtered.map((p) => `<tr><td>${e(p.participant_code)}</td><td>${e(p.full_name)}${p.external_ref ? `<div style="color:#6b7280;font-size:10px">${e(p.external_ref)}</div>` : ''}</td>`
       + `<td>${e(p.department_label)}</td><td>${e(p.village)}</td><td>${p.current_level}${p.ready_level ? ` (ready for ${p.ready_level})` : ''}</td>`
       + `<td>${attendedText(p.phase)}</td><td>${formatDate(p.last_attended_on)}</td>`
-      + (isManager ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
+      + (canRegister ? `<td>${e(p.bank_bsb)} ${e(p.bank_account)}${p.bank_ready ? '' : ' (incomplete)'}</td>` : '')
       + `<td>${e(registrationGap(p) ?? 'Complete')}</td>${hasScreening ? `<td>${e(screeningText(p.screening))}</td>` : ''}<td>${p.status}</td></tr>`).join('');
     const scope = [statusFilter !== 'all' ? statusFilter : 'all statuses', levelFilter !== 'all' ? levelFilter : 'all levels', focus !== 'all' ? FOCUS_LABEL[focus].toLowerCase() : ''].filter(Boolean).join(', ');
     const body = `<h1>Fit for Duty participants</h1><div class="meta">${filtered.length} participants (${e(scope)}) · Printed ${formatDate(todayIsoDate())}</div>`
-      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${isManager ? '<th>Bank account</th>' : ''}<th>Registration</th>${hasScreening ? '<th>Screening</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+      + `<table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Village</th><th>Level</th><th>This phase</th><th>Last attended</th>${canRegister ? '<th>Bank account</th>' : ''}<th>Registration</th>${hasScreening ? '<th>Screening</th>' : ''}<th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
     printReport('Fit for Duty participants', body);
   };
 
@@ -211,9 +211,9 @@ export function Participants() {
           <div className="flex flex-wrap gap-2 self-start">
             <button onClick={handlePrint} className="toolbar-button">Print list</button>
             <button onClick={() => printCards(filtered.filter((p) => p.status === 'active'))} className="toolbar-button" disabled={!filtered.some((p) => p.status === 'active')}>Print cards</button>
-            {isManager && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
-            {isManager && <button onClick={() => setImporting(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Import Excel</button>}
-            {isManager && <button onClick={() => setUpdating(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Bulk update</button>}
+            {canRegister && <button onClick={() => fileRef.current?.click()} className="toolbar-button">Import CSV</button>}
+            {canRegister && <button onClick={() => setImporting(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Import Excel</button>}
+            {canRegister && <button onClick={() => setUpdating(true)} className="toolbar-button" disabled={loading || Boolean(error)}>Bulk update</button>}
             {isManager && (
               <button onClick={() => setActivating(true)} className="toolbar-button"
                 disabled={loading || !inactive.length} title={!inactive.length ? 'No inactive participants' : undefined}>Bulk activate</button>
@@ -221,7 +221,7 @@ export function Participants() {
             {isManager && readyForLevel1.length > 0 && (
               <button onClick={() => setMovingUp(true)} className="toolbar-button">Move to LV1 ({readyForLevel1.length})</button>
             )}
-            {isManager && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Register participant</button>}
+            {canRegister && <button onClick={() => setAdding(true)} className="toolbar-button wellness-primary">Register participant</button>}
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])} />
           </div>
         </div>
@@ -234,7 +234,7 @@ export function Participants() {
           {hasScreening && (
             <FocusTile label="Screening pending" value={counts.screening} icon={<Stethoscope size={16} aria-hidden="true" />} tone={counts.screening ? 'warn' : undefined} selected={focus === 'screening'} onClick={() => selectFocus('screening')} />
           )}
-          {isManager && (
+          {canRegister && (
             <FocusTile label="Bank details missing" value={counts.bank} icon={<CreditCard size={16} aria-hidden="true" />} tone={counts.bank ? 'bad' : undefined} selected={focus === 'bank'} onClick={() => selectFocus('bank')} />
           )}
         </div>
@@ -315,7 +315,7 @@ export function Participants() {
                           <LevelBadge level={p.current_level} />
                         </button>
                       ) : <LevelBadge level={p.current_level} />}
-                      {isManager && <div className="mt-0.5 text-xs tabular-nums text-gray-500">{p.current_level === 'LV0' ? 'No payment' : money(p.allowance)}</div>}
+                      {seesPay && <div className="mt-0.5 text-xs tabular-nums text-gray-500">{p.current_level === 'LV0' ? 'No payment' : money(p.allowance)}</div>}
                     </td>
                     <td className="px-3 py-2"><PhaseSummary participant={p} /></td>
                     <td className="px-3 py-2">
@@ -363,7 +363,7 @@ export function Participants() {
         <Pager {...pages} />
       </section>
 
-      {importing && isManager && (
+      {importing && canRegister && (
         <ParticipantImport participants={participants} onClose={() => setImporting(false)} onImported={(result) => {
           setImporting(false);
           const skipped = result.skippedRows.length ? ` Possible matches skipped on rows ${result.skippedRows.join(', ')}.` : '';
@@ -379,7 +379,7 @@ export function Participants() {
           void load();
         }} />
       )}
-      {updating && isManager && (
+      {updating && canRegister && (
         <ParticipantUpdateSheet participants={participants} shown={filtered} onClose={() => setUpdating(false)} onUpdated={(result) => {
           setUpdating(false);
           addToast(`Updated ${result.updated} participant(s).`, 'success');

@@ -34,7 +34,7 @@ export function ParticipantProfile() {
   const navigate = useNavigate();
   const { addToast } = useToast();
   const { confirm } = useConfirm();
-  const { isManager, canTakeAttendance, canVerify } = useFitForDutyAccess();
+  const { isManager, canTakeAttendance, canRegister, canVerify, seesPay } = useFitForDutyAccess();
   const [record, setRecord] = useState<PublicHealthParticipantRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -165,15 +165,15 @@ export function ParticipantProfile() {
           </div>
           <div className="flex flex-wrap gap-2 lg:max-w-md lg:justify-end">
             {isManager && <button onClick={() => setDialog('level')} className="toolbar-button">Change level</button>}
-            {isManager && <button onClick={() => setDialog('edit')} className="toolbar-button"><Pencil size={15} aria-hidden="true" />Edit details</button>}
-            <button onClick={() => printParticipantReport(record, { showAllowance: isManager })} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print</button>
+            {canRegister && <button onClick={() => setDialog('edit')} className="toolbar-button"><Pencil size={15} aria-hidden="true" />Edit details</button>}
+            <button onClick={() => printParticipantReport(record, { showAllowance: seesPay })} className="toolbar-button"><Printer size={16} aria-hidden="true" />Print</button>
           </div>
         </div>
         <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-gray-100 pt-4 text-sm sm:grid-cols-3 lg:grid-cols-6">
           <Fact label="Enrolled">{formatDate(record.enrolled_on)}</Fact>
           <Fact label="Registration">{missing ? 'Incomplete' : 'Complete'}</Fact>
           <Fact label={`At ${record.current_level} since`}>{formatDate(record.level_since)}</Fact>
-          {isManager && <Fact label="Allowance">{record.current_level === 'LV0' ? 'No payment' : `${money(record.allowance)} per fortnight`}</Fact>}
+          {seesPay && <Fact label="Allowance">{record.current_level === 'LV0' ? 'No payment' : `${money(record.allowance)} per fortnight`}</Fact>}
           <Fact label="Last attended">{formatDate(record.last_attended_on)}</Fact>
           <Fact label="Sessions attended">{record.sessions_attended_total}</Fact>
         </dl>
@@ -194,7 +194,7 @@ export function ParticipantProfile() {
       )}
       {missing && (
         <Banner tone="warn" icon={<ClipboardList size={20} aria-hidden="true" />} title="Registration incomplete" detail={missing}
-          action={isManager && <button onClick={() => setDialog('edit')} className="toolbar-button">Add details</button>}
+          action={canRegister && <button onClick={() => setDialog('edit')} className="toolbar-button">Add details</button>}
         />
       )}
 
@@ -330,11 +330,11 @@ export function ParticipantProfile() {
           </section>
 
           <section className="app-panel p-5">
-            <SectionHead title="Details" action={isManager && <button onClick={() => setDialog('edit')} className="wellness-row-action">Edit</button>} />
+            <SectionHead title="Details" action={canRegister && <button onClick={() => setDialog('edit')} className="wellness-row-action">Edit</button>} />
             <dl className="mt-3 space-y-2.5 text-sm">
               <Row label="Date of birth">{record.date_of_birth ? `${formatDate(record.date_of_birth)}${age !== null ? ` (${age})` : ''}` : '—'}</Row>
               <Row label="Phone">{record.phone || '—'}</Row>
-              {isManager && <Row label="Email">{record.email || '—'}</Row>}
+              {canRegister && <Row label="Email">{record.email || '—'}</Row>}
               <Row label="Job title">{record.job_title || '—'}</Row>
               <Row label="Emergency contact">
                 {[record.emergency_contact_name, record.emergency_contact_phone].filter(Boolean).join(' · ') || record.emergency_contact || '—'}
@@ -356,7 +356,7 @@ export function ParticipantProfile() {
                   )}
                 </Row>
               )}
-              {isManager && (
+              {canRegister && (
                 <Row label="Bank account">
                   {record.bank_bsb || record.bank_account
                     ? <span className="font-mono">{record.bank_bsb ? formatBSB(record.bank_bsb) : '—'} {record.bank_account || '—'}</span>

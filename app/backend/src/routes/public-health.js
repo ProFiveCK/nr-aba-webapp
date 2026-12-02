@@ -4,6 +4,7 @@ import { handleValidation, validationResult } from '../middleware/validation.js'
 import { pool } from '../db.js';
 import { withTransaction } from '../lib/transaction.js';
 import { requirePermission } from '../services/authService.js';
+import { ENROL, MANAGE, READ, SEE_PAY, isOfficer, seesBankDetails } from '../services/publicHealthAccess.js';
 import { encryptSecret, decryptSecret } from '../services/encryption.js';
 import { recordAudit } from '../services/auditService.js';
 import { PASS_HASH_ROUNDS, PERMISSIONS, PUBLIC_HEALTH_TIERS } from '../config.js';
@@ -20,11 +21,9 @@ import {
 import attendanceRouter from './public-health-attendance.js';
 import dashboardRouter from './public-health-dashboard.js';
 import screeningRouter from './public-health-screening.js';
+import loginsRouter from './public-health-logins.js';
 
 const router = express.Router();
-// Screening verifiers read participants as attendance staff do, and nothing else here.
-const READ = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_VERIFY);
-const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
 
 // The participant master record: every field a create, import or edit may
 // set, validated and cleaned the same way for all three.
@@ -237,7 +236,7 @@ async function getPeriod(id, db = pool) {
 }
 
 // ===== Tiers =====
-router.get('/tiers', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
+router.get('/tiers', SEE_PAY, async (_req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM public_health_tiers ORDER BY sort_order');
     res.json(rows);
@@ -251,7 +250,7 @@ router.get('/tiers', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async 
 // someone at it ready for the next. LV0 is never paid.
 router.put(
   '/tiers/:code',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [
     param('code').isIn(PUBLIC_HEALTH_TIERS),
     body('monthly_amount').optional().isFloat({ min: 0 }).withMessage('The allowance cannot be negative.'),
@@ -285,13 +284,13 @@ router.put(
 );
 
 // ===== Programme settings =====
-router.get('/settings', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
+router.get('/settings', MANAGE, async (_req, res) => {
   res.json(await loadProgrammeSettings());
 });
 
 router.put(
   '/settings',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [
     body('department_code').optional({ nullable: true, checkFalsy: true }).matches(/^\d{2}$/).withMessage('The department code is two digits.'),
     body('funding_account_reference').optional({ nullable: true }).isString().bail().trim()
@@ -323,8 +322,8 @@ router.put(
 );
 
 // ===== Participants =====
-// Everyone on the programme, with where they stand. Attendance staff and
-// screening verifiers get the same list without bank details.
+// Everyone on the programme, with where they stand. Only officers and data
+// entry see bank details.
 router.get('/participants', READ, async (req, res) => {
   res.json(await loadParticipantSummaries(pool, { user: req.user }));
 });
@@ -342,7 +341,7 @@ const listed = ({ id, participant_no: no, full_name: name, status }) => ({ id, p
 // Who a registration being typed may duplicate. A warning only: the officer decides.
 router.post(
   '/participants/matches',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  ENROL,
   [...participantValidators(true), body('bank_account').optional({ nullable: true }).isString()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -354,7 +353,7 @@ router.post(
 );
 
 // Groups of participants who look like the same person, less those an officer said are not.
-router.get('/participants/duplicates', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
+router.get('/participants/duplicates', MANAGE, async (_req, res) => {
   const everyone = await matchableParticipants();
   const byId = new Map(everyone.map((p) => [p.id, p]));
   const { rows } = await pool.query('SELECT group_key FROM public_health_duplicate_dismissals');
@@ -366,7 +365,7 @@ router.get('/participants/duplicates', requirePermission(PERMISSIONS.PUBLIC_HEAL
 
 router.post(
   '/participants/duplicates/dismiss',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [body('key').isString().bail().isLength({ min: 1, max: 4000 })],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -388,7 +387,7 @@ router.post(
 // A new participant starts at LV0, unpaid, and moves up once verified.
 router.post(
   '/participants',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  ENROL,
   participantValidators(true),
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -422,7 +421,7 @@ router.post(
 
 router.post(
   '/participants/import',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  ENROL,
   [body('participants').isArray({ min: 1 })],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -488,7 +487,7 @@ router.post(
 // existing DOB needs an officer to check it.
 router.post(
   '/participants/excel-import',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  ENROL,
   body('participants').isArray({ min: 1, max: 300 }).withMessage('Choose between 1 and 300 participants.'),
   (req, res, next) => {
     const errors = validationResult(req);
@@ -577,7 +576,7 @@ router.post(
 
 router.post(
   '/participants/bulk-activate',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [
     body('participant_ids').isArray({ min: 1, max: 300 }).withMessage('Select between 1 and 300 participants.'),
     body('participant_ids.*').isString().bail().isUUID(),
@@ -623,10 +622,11 @@ router.post(
 
 router.patch(
   '/participants/:id',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  ENROL,
   [param('id').isUUID(), ...participantValidators(false)],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
+    if (req.body.status !== undefined && !isOfficer(req.user)) throw new ServiceError(403, 'Only an officer can change whether a participant is active.');
     await withTransaction(pool, async (client) => {
       const { rows: [existing] } = await client.query('SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
       if (!existing) throw notFound('Participant not found.');
@@ -644,7 +644,7 @@ router.patch(
 
 router.delete(
   '/participants/:id',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -673,7 +673,7 @@ router.delete(
 
 router.delete(
   '/participants/:id/registration',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -833,7 +833,7 @@ const SHEET_FIELDS = [
 // blank cell leaves the value as it is.
 router.post(
   '/participants/bulk-update',
-  MANAGE,
+  ENROL,
   body('updates').isArray({ min: 1, max: 1000 }).withMessage('Upload between 1 and 1000 rows.'),
   (req, res, next) => {
     const errors = validationResult(req);
@@ -869,14 +869,14 @@ router.post(
 );
 
 // ===== Pay periods =====
-router.get('/pay-periods', requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE), async (_req, res) => {
+router.get('/pay-periods', SEE_PAY, async (_req, res) => {
   const { rows } = await pool.query(`${PERIOD_SQL} ORDER BY p.created_at DESC`);
   res.json(rows);
 });
 
 router.post(
   '/pay-periods',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [body('paid_date').isString().bail().matches(/^\d{4}-\d{2}-\d{2}$/).bail().isISO8601({ strict: true }).withMessage('Choose a pay date.')],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -918,7 +918,7 @@ router.post(
 
 router.post(
   '/pay-periods/bulk-delete',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [body('period_ids').isArray({ min: 1, max: 300 }), body('period_ids.*').isString().bail().isUUID()],
   async (req, res) => {
     if (!validationResult(req).isEmpty()) {
@@ -959,7 +959,7 @@ router.post(
 // participants, keeping the officer's own ticks and unticks.
 router.post(
   '/pay-periods/:id/refresh',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -991,7 +991,7 @@ router.post(
 
 router.get(
   '/pay-periods/:id',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  SEE_PAY,
   [param('id').isUUID()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -1011,16 +1011,18 @@ router.get(
           ORDER BY p.full_name`,
         [period.id]
       );
+      // View-only managers see who is paid, not where the money goes.
+      const withBank = seesBankDetails(req.user);
       res.json({
         ...period,
         entries: entries.map((e) => {
-          const { bank_account_enc, participant_no: number, ...rest } = e;
+          const { bank_account_enc, participant_no: number, bank_bsb: bsb, bank_account_name: accountName, ...rest } = e;
           const bankAccount = decryptSecret(bank_account_enc);
           return {
             ...rest,
             participant_code: participantCode(number),
-            bank_account: bankAccount,
-            bank_ready: bankDetailsComplete(e.bank_bsb, bankAccount),
+            ...(withBank ? { bank_bsb: bsb, bank_account_name: accountName, bank_account: bankAccount } : {}),
+            bank_ready: bankDetailsComplete(bsb, bankAccount),
             no_attendance: e.sessions_held !== null && attendedNothing({ held: e.sessions_held, attended: e.sessions_attended }),
           };
         }),
@@ -1034,7 +1036,7 @@ router.get(
 
 router.put(
   '/pay-periods/:id/entries',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID(), body('entries').isArray()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -1096,7 +1098,7 @@ router.put(
 
 router.patch(
   '/pay-periods/:id/status',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID(), body('status').isIn(['draft', 'submitted'])],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -1153,7 +1155,7 @@ router.get('/review', requirePermission(PERMISSIONS.PUBLIC_HEALTH_REVIEW), async
 // session ends, and a lock-out from failed attempts is cleared.
 router.post(
   '/participants/:id/sign-in',
-  requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE),
+  MANAGE,
   [param('id').isUUID()],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -1187,6 +1189,6 @@ router.post(
 );
 
 // Attendance: programmes, sessions, scanning, cards and the single participant record.
-router.use(attendanceRouter, dashboardRouter, screeningRouter);
+router.use(attendanceRouter, dashboardRouter, screeningRouter, loginsRouter);
 
 export default router;

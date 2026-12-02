@@ -13,17 +13,12 @@ import { pool } from '../db.js';
 import { withTransaction } from '../lib/transaction.js';
 import { collectUpdates, buildUpdateAssignments } from '../lib/sqlUpdate.js';
 import { ServiceError, badRequest, notFound } from '../lib/serviceError.js';
-import { requirePermission } from '../services/authService.js';
+import { MANAGE, READ, SEE, STAFF } from '../services/publicHealthAccess.js';
 import { recordAudit } from '../services/auditService.js';
-import { PERMISSIONS } from '../config.js';
 import { cardLabel, departmentLabel, newCardCode, participantCode, readCardCode } from '../lib/fitForDutyRules.js';
 import { loadParticipantRecord, loadParticipantSummaries } from '../services/publicHealthRecords.js';
 
 const router = express.Router();
-const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
-const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
-// Screening verifiers read the participant record, and nothing else here.
-const READ = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_VERIFY);
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
 
 const cleanText = (value) => {
@@ -73,12 +68,12 @@ function programmeFields(source) {
   return fields;
 }
 
-router.get('/programmes', STAFF, async (_req, res) => {
+router.get('/programmes', SEE, async (_req, res) => {
   const { rows } = await pool.query(`${PROGRAMME_SQL} ORDER BY pr.active DESC, lower(pr.name)`);
   res.json(rows);
 });
 
-router.get('/programmes/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+router.get('/programmes/:id', SEE, [param('id').isUUID()], async (req, res) => {
   if (!handleValidation(req, res)) return;
   const programme = await getProgramme(req.params.id);
   if (!programme) throw notFound('Programme not found.');
@@ -127,7 +122,7 @@ router.patch('/programmes/:id', MANAGE, [param('id').isUUID(), ...programmeValid
 // Who can be checked in, as a register needs them for finding people by name
 // and knowing a card without a signal: active participants, nothing about
 // their attendance or pay. Light enough for every phone at the door.
-router.get('/check-in/participants', STAFF, async (_req, res) => {
+router.get('/check-in/participants', SEE, async (_req, res) => {
   const { rows } = await pool.query(
     `SELECT p.id, p.participant_no, p.full_name, p.village, p.external_ref, p.workplace, p.phone, p.card_code, p.status,
             dp.department_code, dp.division_code, dp.name AS department_name,
@@ -190,7 +185,7 @@ async function getSession(id, db = pool) {
 
 router.get(
   '/sessions',
-  STAFF,
+  SEE,
   [query('programme_id').optional().isUUID(), query('from').optional().isISO8601({ strict: true }), query('to').optional().isISO8601({ strict: true })],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
@@ -236,7 +231,7 @@ router.post(
   }
 );
 
-router.get('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
+router.get('/sessions/:id', SEE, [param('id').isUUID()], async (req, res) => {
   if (!handleValidation(req, res)) return;
   const session = await getSession(req.params.id);
   if (!session) throw notFound('Session not found.');
@@ -249,7 +244,7 @@ router.get('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) => {
 // sent later from a phone that was offline) and fetch the whole register.
 router.get(
   '/sessions/:id/changes',
-  STAFF,
+  SEE,
   [param('id').isUUID(), query('since').isISO8601().withMessage('Give a time.')],
   async (req, res) => {
     if (!handleValidation(req, res)) return;

@@ -11,15 +11,11 @@ import { body, param, handleValidation } from '../middleware/validation.js';
 import { pool } from '../db.js';
 import { withTransaction } from '../lib/transaction.js';
 import { ServiceError, notFound } from '../lib/serviceError.js';
-import { requirePermission } from '../services/authService.js';
+import { MANAGE, READ, VERIFY } from '../services/publicHealthAccess.js';
 import { recordAudit } from '../services/auditService.js';
-import { PERMISSIONS } from '../config.js';
 import { loadParticipantRecord, loadScreeningItems } from '../services/publicHealthRecords.js';
 
 const router = express.Router();
-const READ = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_VERIFY);
-const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
-const VERIFY = requirePermission(PERMISSIONS.PUBLIC_HEALTH_VERIFY);
 const TODAY_SQL = "(NOW() AT TIME ZONE 'Pacific/Nauru')::date";
 const STATUSES = ['completed', 'not_applicable', 'pending'];
 

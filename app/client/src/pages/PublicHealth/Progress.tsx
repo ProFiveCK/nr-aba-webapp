@@ -33,7 +33,7 @@ const shortDate = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateSt
  * stopped coming, and where everyone stands in their phase.
  */
 export function Progress() {
-  const { isManager } = useFitForDutyAccess();
+  const { seesPay } = useFitForDutyAccess();
   const [participants, setParticipants] = useState<PublicHealthParticipant[]>([]);
   const [programmes, setProgrammes] = useState<PublicHealthProgramme[]>([]);
   const [sessions, setSessions] = useState<PublicHealthSession[]>([]);
@@ -55,7 +55,7 @@ export function Progress() {
           apiClient.get<PublicHealthParticipant[]>('/public-health/participants'),
           apiClient.get<PublicHealthProgramme[]>('/public-health/programmes'),
           apiClient.get<PublicHealthSession[]>(`/public-health/sessions?from=${weeks[0]}`),
-          isManager ? apiClient.get<PublicHealthTier[]>('/public-health/tiers') : Promise.resolve([]),
+          seesPay ? apiClient.get<PublicHealthTier[]>('/public-health/tiers') : Promise.resolve([]),
         ]);
         setParticipants(people || []);
         setProgrammes(progs || []);
@@ -67,7 +67,7 @@ export function Progress() {
         setLoading(false);
       }
     })();
-  }, [isManager, weeks]);
+  }, [seesPay, weeks]);
 
   const active = useMemo(() => participants.filter((p) => p.status === 'active'), [participants]);
   const departments = useMemo(() => [...new Set(active.map((p) => p.department_label).filter(Boolean) as string[])].sort(), [active]);
@@ -94,11 +94,11 @@ export function Progress() {
     const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const header = ['Participant ID', 'Name', 'Department', 'Reference', 'Village', 'Level', 'Ready for', 'Enrolled', 'Phase', 'Phase start', 'Phase end',
       'Sessions held', 'Sessions attended', 'Points on offer', 'Points earned', 'Last attended', 'Sessions attended (all)', 'No attendance in 2 weeks',
-      ...(isManager ? ['Allowance per fortnight'] : [])];
+      ...(seesPay ? ['Allowance per fortnight'] : [])];
     const lines = rows.map((p) => [
       p.participant_code, p.full_name, p.department_label, p.external_ref, p.village, p.current_level, p.ready_level, p.enrolled_on, p.phase.number, p.phase.start, p.phase.end,
       p.phase.held, p.phase.attended, p.phase.available, p.phase.earned, p.last_attended_on, p.sessions_attended_total, p.not_attending ? 'Yes' : 'No',
-      ...(isManager ? [p.allowance.toFixed(2)] : []),
+      ...(seesPay ? [p.allowance.toFixed(2)] : []),
     ].map(quote).join(','));
     const blob = new Blob([[header.map(quote).join(','), ...lines].join('\r\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -123,17 +123,17 @@ export function Progress() {
           <h2 className="wellness-section-title">Programme progress</h2>
           <div className="flex flex-wrap gap-2 self-start">
             <button onClick={downloadCsv} className="toolbar-button"><Download size={16} aria-hidden="true" />Download CSV</button>
-            <button onClick={() => printProgressReport(rows, programmes, { tiers, showAllowance: isManager, scope })} className="toolbar-button wellness-primary">
+            <button onClick={() => printProgressReport(rows, programmes, { tiers, showAllowance: seesPay, scope })} className="toolbar-button wellness-primary">
               <Printer size={16} aria-hidden="true" />Print report
             </button>
           </div>
         </div>
 
-        <div className={`mt-5 grid grid-cols-2 gap-3 ${isManager ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+        <div className={`mt-5 grid grid-cols-2 gap-3 ${seesPay ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
           <Stat label="Active participants" value={String(active.length)} />
           <Stat label="Ready to move up" value={String(ready.length)} tone={ready.length ? 'text-emerald-700' : undefined} />
           <Stat label="No attendance in 2 weeks" value={String(away.length)} tone={away.length ? 'text-amber-700' : undefined} />
-          {isManager && <Stat label="Allowance per fortnight" value={money(cost)} detail={`${money(cost * 26)} a year at current levels`} />}
+          {seesPay && <Stat label="Allowance per fortnight" value={money(cost)} detail={`${money(cost * 26)} a year at current levels`} />}
         </div>
       </section>
 
@@ -173,7 +173,7 @@ export function Progress() {
           <h3 className="text-base font-semibold text-gray-900">By level</h3>
           <table className="mt-3 w-full text-sm">
             <thead className="text-left text-xs uppercase tracking-wide text-gray-500">
-              <tr><th className="py-1.5">Level</th><th className="py-1.5 text-right">People</th>{isManager && <th className="py-1.5 text-right">Per fortnight</th>}</tr>
+              <tr><th className="py-1.5">Level</th><th className="py-1.5 text-right">People</th>{seesPay && <th className="py-1.5 text-right">Per fortnight</th>}</tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {LEVELS.map((level) => {
@@ -182,12 +182,12 @@ export function Progress() {
                   <tr key={level} className={people.length ? '' : 'text-gray-400'}>
                     <td className="py-2"><LevelBadge level={level} /></td>
                     <td className="py-2 text-right tabular-nums">{people.length}</td>
-                    {isManager && <td className="py-2 text-right font-medium tabular-nums">{money(people.reduce((s, p) => s + p.allowance, 0))}</td>}
+                    {seesPay && <td className="py-2 text-right font-medium tabular-nums">{money(people.reduce((s, p) => s + p.allowance, 0))}</td>}
                   </tr>
                 );
               })}
             </tbody>
-            {isManager && (
+            {seesPay && (
               <tfoot className="border-t border-gray-300 font-semibold">
                 <tr><td className="py-2">Total</td><td className="py-2 text-right tabular-nums">{active.length}</td><td className="py-2 text-right tabular-nums">{money(cost)}</td></tr>
               </tfoot>

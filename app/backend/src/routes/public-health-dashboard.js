@@ -1,8 +1,7 @@
 import express from 'express';
 import { pool } from '../db.js';
-import { PERMISSIONS } from '../config.js';
 import { body, param, query, handleValidation } from '../middleware/validation.js';
-import { requirePermission } from '../services/authService.js';
+import { MANAGE, SEE } from '../services/publicHealthAccess.js';
 import { recordAudit } from '../services/auditService.js';
 import { badRequest } from '../lib/serviceError.js';
 import { withTransaction } from '../lib/transaction.js';
@@ -10,8 +9,6 @@ import { PUBLIC_HEALTH_TIERS } from '../lib/fitForDutyRules.js';
 import { loadParticipantSummaries, loadProgrammeSettings } from '../services/publicHealthRecords.js';
 
 const router = express.Router();
-const STAFF = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS);
-const MANAGE = requirePermission(PERMISSIONS.PUBLIC_HEALTH_MANAGE);
 const rangeValidators = (field) => ['from', 'to'].map((key) => field(key).isString().bail()
   .matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/).bail().isISO8601({ strict: true })
   .withMessage('Enter a valid reporting period date.'));
@@ -69,7 +66,7 @@ async function byMonth(from, to) {
   return rows;
 }
 
-router.get('/dashboard', STAFF, rangeValidators(query), async (req, res) => {
+router.get('/dashboard', SEE, rangeValidators(query), async (req, res) => {
   if (!handleValidation(req, res)) return;
   const { from, to } = req.query;
   if (from > to) throw badRequest('The reporting period end must be on or after its start.');

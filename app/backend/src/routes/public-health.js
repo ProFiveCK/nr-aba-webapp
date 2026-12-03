@@ -671,7 +671,7 @@ router.patch(
   [param('id').isUUID(), ...participantValidators(false)],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
-    if (req.body.status !== undefined && !isOfficer(req.user)) throw new ServiceError(403, 'Only an officer can change whether a participant is active.');
+    if (req.body.status !== undefined && !isOfficer(req.user)) throw new ServiceError(403, 'Only an Admin can change whether a participant is active.');
     await withTransaction(pool, async (client) => {
       const { rows: [existing] } = await client.query('SELECT * FROM public_health_participants WHERE id = $1 FOR UPDATE', [req.params.id]);
       if (!existing) throw notFound('Participant not found.');

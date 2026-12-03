@@ -1,12 +1,11 @@
 /**
- * Fit for Duty logins, for the programme's own administrator ("Manage Fit for
- * Duty logins"), without full administration.
+ * Fit for Duty logins, for the programme's Admin, without full
+ * administration.
  *
- * Only logins that hold Fit for Duty ticks and nothing else are listed or
- * changed here, and only those ticks can be given. Treasury review and this
- * tick itself are left to an Administrator, so a logins administrator can
- * never reach another app, an Administrator, another logins administrator or
- * their own login.
+ * Only logins that hold View or Edit and nothing else are listed or changed
+ * here, and only View or Edit can be given. Admin and Treasury review are
+ * left to an Administrator, so a Fit for Duty Admin can never reach another
+ * app, an Administrator, another Admin or their own login.
  */
 import express from 'express';
 import bcrypt from 'bcryptjs';
@@ -23,12 +22,9 @@ import { lowerEmail } from '../utils/helpers.js';
 
 const router = express.Router();
 
-/** What a logins administrator may give, besides opening the app, which every login here has. */
-const GIVEN = [
-  PERMISSIONS.PUBLIC_HEALTH_MANAGE, PERMISSIONS.PUBLIC_HEALTH_ASSESS, PERMISSIONS.PUBLIC_HEALTH_REGISTER,
-  PERMISSIONS.PUBLIC_HEALTH_VIEW, PERMISSIONS.PUBLIC_HEALTH_VERIFY,
-];
-const ALLOWED = new Set([PERMISSIONS.PUBLIC_HEALTH_ACCESS, ...GIVEN]);
+/** What the programme's Admin may give. */
+const GIVEN = [PERMISSIONS.PUBLIC_HEALTH_VIEW, PERMISSIONS.PUBLIC_HEALTH_EDIT];
+const ALLOWED = new Set(GIVEN);
 const TICKS = CAPABILITY_CATALOGUE.flatMap((group) => group.capabilities).filter((c) => GIVEN.includes(c.key));
 
 const LOGIN_SQL = `
@@ -42,7 +38,7 @@ async function fitForDutyLogins(db, id = null) {
     `${LOGIN_SQL} AND ($1::uuid IS NULL OR id = $1) ORDER BY lower(COALESCE(display_name, email))${id ? ' FOR UPDATE' : ''}`, [id]);
   const held = await loadCapabilitiesFor(rows.map((row) => row.id));
   return rows
-    .map((row, i) => ({ ...row, capabilities: held[i].filter((key) => key !== PERMISSIONS.PUBLIC_HEALTH_ACCESS).sort() }))
+    .map((row, i) => ({ ...row, capabilities: [...held[i]].sort() }))
     .filter((row, i) => held[i].every((key) => ALLOWED.has(key)));
 }
 
@@ -73,7 +69,7 @@ router.post(
     if (!handleValidation(req, res)) return;
     const password = generateTempPassword();
     const hash = await bcrypt.hash(password, PASS_HASH_ROUNDS);
-    const capabilities = [PERMISSIONS.PUBLIC_HEALTH_ACCESS, ...new Set(req.body.capabilities)];
+    const capabilities = [...new Set(req.body.capabilities)];
     const actor = actorFrom(req);
     const id = await withTransaction(pool, async (client) => {
       let created;
@@ -118,8 +114,7 @@ router.patch(
         });
       }
       if (req.body.capabilities !== undefined) {
-        const after = (await setCapabilities(before.id, [PERMISSIONS.PUBLIC_HEALTH_ACCESS, ...req.body.capabilities], req.user.id, client))
-          .filter((key) => key !== PERMISSIONS.PUBLIC_HEALTH_ACCESS).sort();
+        const after = (await setCapabilities(before.id, req.body.capabilities, req.user.id, client)).sort();
         if (JSON.stringify(after) !== JSON.stringify(before.capabilities)) {
           await recordAudit({
             client, actor, action: 'reviewer.capabilities.set', entityType: 'reviewer', entityId: before.id,

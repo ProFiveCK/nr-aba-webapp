@@ -102,26 +102,16 @@ export const PERMISSIONS = {
   SUBMIT_FOREX_TT: 'submit_forex_tt',
   REVIEW_FOREX_TT: 'review_forex_tt',
   NOTIFY_FOREX_TT_SUBMISSIONS: 'notify_forex_tt_submissions',
-  PUBLIC_HEALTH_MANAGE: 'public_health_manage',
-  // Attendance staff: scan participant cards and keep session registers,
-  // without bank details, level changes or pay runs. The key predates the
-  // attendance programme (it was the health specialist's); only the label
-  // changed. The officer tick (manage) covers this too.
-  PUBLIC_HEALTH_ASSESS: 'public_health_assess',
-  PUBLIC_HEALTH_REVIEW: 'public_health_review',
-  // Clinic staff: record each participant's screening items as completed or
-  // not applicable. Sees participants as attendance staff do, without bank
-  // details; officers can hold it too.
-  PUBLIC_HEALTH_VERIFY: 'public_health_verify',
-  // Managers who follow the programme: every list and report, no changes and
-  // no bank details.
+  // Fit for Duty access is three levels, each including the one before
+  // (services/publicHealthAccess.js). View: every list and report, no
+  // changes and no bank details. Edit: also registers and updates
+  // participants, bank details included, takes attendance and records
+  // screening. Admin: everything else too, and the programme's own logins.
   PUBLIC_HEALTH_VIEW: 'public_health_view',
-  // Data entry: register participants and update their details, bank details
-  // included. Not levels, status, pay runs or settings.
-  PUBLIC_HEALTH_REGISTER: 'public_health_register',
-  // The programme's own administrator: creates and changes Fit for Duty-only
-  // logins (routes/public-health-logins.js). Only an Administrator grants it.
-  PUBLIC_HEALTH_LOGINS: 'public_health_logins',
+  PUBLIC_HEALTH_EDIT: 'public_health_edit',
+  PUBLIC_HEALTH_MANAGE: 'public_health_manage',
+  // Treasury approving Fit for Duty ABA files: Finance, not programme staff.
+  PUBLIC_HEALTH_REVIEW: 'public_health_review',
   ADMIN: 'admin',
   // App-level access. A single `role` column could not express someone who is
   // simultaneously an ABA preparer, a reviewer and a banking officer; these can
@@ -139,7 +129,6 @@ export const PERMISSIONS = {
   PAYROLL_ACCESS: 'payroll_access',
   TOOLS_ACCESS: 'tools_access',
   FOREX_TT_ACCESS: 'forex_tt_access',
-  PUBLIC_HEALTH_ACCESS: 'public_health_access',
   // Policies & Procedures. Reading needs no tick: every signed-in account,
   // Leave-only staff logins included, reads what has been published.
   POLICY_EDIT: 'policy_edit',
@@ -184,14 +173,10 @@ export const CAPABILITY_CATALOGUE = [
     app: 'public-health',
     label: 'Fit for Duty',
     capabilities: [
-      { key: PERMISSIONS.PUBLIC_HEALTH_ACCESS, label: 'Open the Fit for Duty app' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Manage participants, programmes, levels and pay runs' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_ASSESS, label: 'Take attendance (no bank details or pay runs)' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_REGISTER, label: 'Register and update participants' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_VIEW, label: 'View only (no changes, no bank details)' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_VERIFY, label: 'Verify health screening' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review Fit for Duty payment batches' },
-      { key: PERMISSIONS.PUBLIC_HEALTH_LOGINS, label: 'Manage Fit for Duty logins' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_VIEW, label: 'View: see everything, change nothing, no bank details' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_EDIT, label: 'Edit: register and update participants, take attendance, record screening' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_MANAGE, label: 'Admin: everything, including pay runs, settings and its own logins' },
+      { key: PERMISSIONS.PUBLIC_HEALTH_REVIEW, label: 'Review Fit for Duty payment batches (Treasury)' },
     ],
   },
   {
@@ -251,7 +236,7 @@ export const SIGNUP_APPS = [
   { id: 'forex-tt', label: 'FOREX TT', grants: [PERMISSIONS.FOREX_TT_ACCESS, PERMISSIONS.SUBMIT_FOREX_TT] },
   { id: 'banking', label: 'Banking', grants: [PERMISSIONS.BANKING_ACCESS] },
   { id: 'payroll', label: 'Payroll', grants: [PERMISSIONS.PAYROLL_ACCESS] },
-  { id: 'public-health', label: 'Fit for Duty', grants: [PERMISSIONS.PUBLIC_HEALTH_ACCESS] },
+  { id: 'public-health', label: 'Fit for Duty', grants: [PERMISSIONS.PUBLIC_HEALTH_VIEW] },
   { id: 'hr', label: 'Leave', grants: [PERMISSIONS.HR_ACCESS, PERMISSIONS.HR_LEAVE_APPLY] },
 ];
 
@@ -273,7 +258,7 @@ export const ROLE_CAPABILITIES = {
   user: [PERMISSIONS.ABA_ACCESS, PERMISSIONS.FOREX_TT_ACCESS],
   banking: [PERMISSIONS.BANKING_ACCESS],
   payroll: [PERMISSIONS.PAYROLL_ACCESS],
-  public_health: [PERMISSIONS.PUBLIC_HEALTH_ACCESS, PERMISSIONS.PUBLIC_HEALTH_MANAGE],
+  public_health: [PERMISSIONS.PUBLIC_HEALTH_MANAGE],
   reviewer: [
     PERMISSIONS.ABA_ACCESS,
     PERMISSIONS.FOREX_TT_ACCESS,

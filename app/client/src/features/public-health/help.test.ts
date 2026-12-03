@@ -16,11 +16,12 @@ describe('Fit for Duty help', () => {
     expect(headings(helpTopicsFor(pm), 'participants')).toContain('Moving up a level');
   });
 
-  it('shows data entry staff check-in and participant updates, not setup, logins, portal or pay', () => {
-    const entry = helpTopicsFor({ ...none, canTakeAttendance: true, canRegister: true, seesProgramme: true });
+  it('shows Edit staff check-in, participant updates and screening; pay runs only to read; not setup, logins or portal', () => {
+    const entry = helpTopicsFor({ ...none, canTakeAttendance: true, canRegister: true, canVerify: true, seesPay: true, seesProgramme: true });
     const ids = entry.map((t) => t.id);
-    expect(ids).toEqual(expect.arrayContaining(['start', 'participants', 'attendance', 'routine']));
-    for (const id of ['setup', 'logins', 'portal', 'pay']) expect(ids).not.toContain(id);
+    expect(ids).toEqual(expect.arrayContaining(['start', 'participants', 'attendance', 'screening', 'routine']));
+    for (const id of ['setup', 'logins', 'portal']) expect(ids).not.toContain(id);
+    expect(headings(entry, 'pay')).toEqual(['Reading a pay run']);
     expect(headings(entry, 'participants')).toEqual(['Finding someone', 'Registering', 'A complete registration', 'Updating']);
     expect(headings(entry, 'levels')).toEqual([]);
     expect(headings(entry, 'routine')).toEqual(['Each session', 'Each week']);

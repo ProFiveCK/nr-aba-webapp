@@ -81,11 +81,9 @@ export const HELP_TOPICS: HelpTopic[] = [
       {
         heading: 'Which access to give',
         points: [
-          '**Programme officer:** Manage participants, programmes, levels and pay runs.',
-          '**Data entry:** Register and update participants, and Take attendance.',
-          '**Attendance staff:** Take attendance. No bank details or pay runs.',
-          '**Clinic screening staff:** Verify health screening.',
-          '**Manager who only reads:** View only. No changes, no bank details.',
+          '**Edit:** programme staff. Register and update participants, take attendance and record screening.',
+          '**View:** anyone else who follows the programme. They see every list and report, change nothing and see no bank details.',
+          '**Admin** is given by the main administrator.',
         ],
       },
       {
@@ -99,7 +97,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       {
         heading: 'Change, deactivate or reset',
         points: [
-          '**Change:** tick or untick access. Untick **Active** when someone leaves; they are signed out at once.',
+          '**Change:** choose View or Edit. Untick **Active** when someone leaves; they are signed out at once.',
           '**Reset password:** a new temporary password, shown once.',
           'An email that already has a login: the main administrator adds Fit for Duty to it.',
         ],
@@ -257,7 +255,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       },
       {
         who: OFFICER,
-        text: 'The items are set in **Settings → Screening checklist**. Only staff with Verify health screening can record them.',
+        text: 'The items are set in **Settings → Screening checklist**. Staff with Edit or Admin record them.',
       },
     ],
   },

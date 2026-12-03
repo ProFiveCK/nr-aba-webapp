@@ -17,19 +17,22 @@ export const LEVELS: PublicHealthTierCode[] = ['LV0', 'LV1', 'LV2', 'LV3'];
 export function useFitForDutyAccess() {
   const { user } = useAuth();
   const holds = (key: string) => user?.permissions?.[key] === true;
+  // Three levels, each including the one before (server: publicHealthAccess.js).
   const isManager = holds('public_health_manage');
-  const isViewer = holds('public_health_view');
+  const canEdit = isManager || holds('public_health_edit');
+  const canView = canEdit || holds('public_health_view');
   return {
+    /** Admin. */
     isManager,
-    canTakeAttendance: isManager || holds('public_health_assess'),
+    canTakeAttendance: canEdit,
     /** Register and update participants; also sees bank details, which they enter. */
-    canRegister: isManager || holds('public_health_register'),
-    canVerify: holds('public_health_verify'),
+    canRegister: canEdit,
+    canVerify: canEdit,
     /** Sees allowances and pay runs. */
-    seesPay: isManager || isViewer,
+    seesPay: canView,
     /** Sees the dashboard, programmes and progress. */
-    seesProgramme: isManager || isViewer || holds('public_health_assess'),
-    canManageLogins: holds('public_health_logins'),
+    seesProgramme: canView,
+    canManageLogins: isManager,
   };
 }
 

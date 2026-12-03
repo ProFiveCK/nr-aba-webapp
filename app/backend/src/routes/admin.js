@@ -15,6 +15,7 @@ import {
 import { actorFrom, recordAudit } from '../services/auditService.js';
 import { clearLoginAttempts } from '../services/loginAttempts.js';
 import { changeAccountEmail } from '../services/accountEmail.js';
+import { emailResetLink } from '../services/passwordResetLink.js';
 import { withTransaction } from '../lib/transaction.js';
 import { ServiceError } from '../lib/serviceError.js';
 import {
@@ -23,7 +24,6 @@ import {
   refreshTestingModeSetting,
   reloadMailTransport,
   sendMail,
-  sendReviewerPasswordResetEmail,
   sendReviewerWelcomeEmail,
 } from '../services/mailService.js';
 import { lowerEmail } from '../utils/helpers.js';
@@ -643,18 +643,21 @@ router.put(
   }
 );
 
+// Either a temporary password, shown once to the administrator to pass on, or
+// a reset link emailed to the account's address. No password is emailed.
 router.post(
   '/reviewers/:id/reset-password',
   requireAuth(['admin']),
   [
     param('id').isUUID(),
+    body('method').optional().isIn(['temporary_password', 'email_link']),
     body('new_password').optional({ nullable: true }).isString().isLength({ min: PASSWORD_MIN_LENGTH, max: 128 })
       .withMessage(`Passwords must be at least ${PASSWORD_MIN_LENGTH} characters.`),
-    body('send_email').optional().isBoolean()
   ],
   async (req, res) => {
     if (!handleValidation(req, res)) return;
     const reviewerId = req.params.id;
+    const method = req.body.method || 'temporary_password';
     const { rows } = await pool.query(
       `SELECT id, email, display_name, role, status, must_change_password, last_login_at, created_at, updated_at,
               department_code, division_code, notify_on_submission, permissions, account_type
@@ -666,6 +669,31 @@ router.post(
       return;
     }
     const reviewer = rows[0];
+
+    // The link leaves the current password and sessions alone until it is used.
+    if (method === 'email_link') {
+      const refused = !reviewer.email ? 'This account has no email address.'
+        : reviewer.status !== 'active' ? 'This account is inactive.' : null;
+      if (refused) {
+        res.status(409).json({ message: refused });
+        return;
+      }
+      const { sent, reason } = await emailResetLink(reviewer, { byAdministrator: true });
+      if (!sent) {
+        res.status(503).json({ message: reason === 'testing_mode' ? 'Testing mode is on, so no email was sent.' : 'The email could not be sent.' });
+        return;
+      }
+      await recordAudit({
+        actor: actorFrom(req),
+        action: 'reviewer.password_reset',
+        entityType: 'reviewer',
+        entityId: reviewerId,
+        metadata: { email: reviewer.email, method },
+      });
+      res.json({ emailed_to: reviewer.email });
+      return;
+    }
+
     let password = req.body.new_password || '';
     let generated = false;
     if (!password) {
@@ -684,16 +712,8 @@ router.post(
       action: 'reviewer.password_reset',
       entityType: 'reviewer',
       entityId: reviewerId,
-      metadata: { email: reviewer.email, temporary_password: generated, emailed: req.body.send_email === true },
+      metadata: { email: reviewer.email, method, temporary_password: generated },
     });
-    const sendEmail = req.body.send_email === true;
-    if (sendEmail) {
-      try {
-        await sendReviewerPasswordResetEmail(reviewer, password);
-      } catch (err) {
-        console.error('Failed to send reset email', err);
-      }
-    }
     const allowedPresets = await reviewerAllowedPresets(reviewer.id);
     res.json({ reviewer: reviewerSummary(reviewer, allowedPresets, await loadCapabilities(reviewer.id)), temporary_password: generated ? password : undefined });
   }

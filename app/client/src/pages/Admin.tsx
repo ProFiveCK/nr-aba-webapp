@@ -32,6 +32,7 @@ import {
 import { STAGE_META, BLACKLIST_IMPORT_LIMIT, HEADER_PRESETS } from '../lib/constants';
 import { ACCESS_PRESETS, presetById, presetCapabilities } from './Admin/accessPresets';
 import { ChangeEmailDialog } from './Admin/ChangeEmailDialog';
+import { ResetPasswordDialog } from './Admin/ResetPasswordDialog';
 
 const HEADER_PRESET_KEYS = Object.keys(HEADER_PRESETS);
 
@@ -553,6 +554,7 @@ function UserManagementPanel() {
     const [error, setError] = useState('');
     const [search, setSearch] = useState('');
     const [emailTarget, setEmailTarget] = useState<AdminAccount | null>(null);
+    const [resetTarget, setResetTarget] = useState<AdminAccount | null>(null);
     const [appFilter, setAppFilter] = useState('all');
     const [form, setForm] = useState<AccountFormState>({ ...EMPTY_FORM });
     const [isEditing, setIsEditing] = useState(false);
@@ -751,23 +753,6 @@ function UserManagementPanel() {
             addToast(`Deleted account ${account.email}.`, 'success');
         } catch (err) {
             addToast((err as Error)?.message || 'Unable to delete account.', 'error');
-        }
-    };
-
-    const handleResetPassword = async (account: AdminAccount) => {
-        try {
-            const response = await apiClient.post<{ temporary_password?: string }>(`/reviewers/${account.id}/reset-password`, {
-                send_email: false,
-            });
-            if (response?.temporary_password) {
-                // A one-shot credential needs a dialog the admin controls closing
-                // themselves, not a toast that vanishes before they can copy it.
-                setTempPassword({ email: account.email, value: response.temporary_password });
-            } else {
-                addToast('Password reset. User must change it on next login.', 'success');
-            }
-        } catch (err) {
-            addToast((err as Error)?.message || 'Unable to reset password.', 'error');
         }
     };
 
@@ -1022,8 +1007,8 @@ function UserManagementPanel() {
                                                             <RowMenuItem icon={<Mail className="h-4 w-4" />} onClick={() => setEmailTarget(account)}>
                                                                 Change email…
                                                             </RowMenuItem>
-                                                            <RowMenuItem icon={<KeyRound className="h-4 w-4" />} onClick={() => handleResetPassword(account)}>
-                                                                Reset password
+                                                            <RowMenuItem icon={<KeyRound className="h-4 w-4" />} onClick={() => setResetTarget(account)}>
+                                                                Reset password…
                                                             </RowMenuItem>
                                                             <RowMenuItem icon={<Power className="h-4 w-4" />} onClick={() => handleStatusToggle(account)}>
                                                                 {account.status === 'active' ? 'Deactivate' : 'Activate'}
@@ -1316,6 +1301,23 @@ function UserManagementPanel() {
                         if (isEditing && form.id === emailTarget.id) closeForm();
                         addToast(`Sign-in email changed to ${email}.`, 'success');
                         void refresh();
+                    }}
+                />
+            )}
+
+            {resetTarget && (
+                <ResetPasswordDialog
+                    account={resetTarget}
+                    onClose={() => setResetTarget(null)}
+                    onTemporaryPassword={(value) => {
+                        // A one-shot credential needs a dialog the admin controls closing
+                        // themselves, not a toast that vanishes before they can copy it.
+                        setTempPassword({ email: resetTarget.email, value });
+                        setResetTarget(null);
+                    }}
+                    onEmailed={(email) => {
+                        setResetTarget(null);
+                        addToast(`Reset link sent to ${email}.`, 'success');
                     }}
                 />
             )}

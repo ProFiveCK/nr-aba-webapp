@@ -63,7 +63,7 @@ This guide documents how Treasury staff use the ABA Generator to prepare, submit
 
 ## Administrator Oversight
 - Admins inherit all reviewer capabilities plus:
-  - **User Accounts** – create users/reviewers/admins, manage department codes, toggle submission notifications, and reset passwords.
+  - **User Accounts** – create users/reviewers/admins, manage department codes, toggle submission notifications, and reset passwords (a temporary password shown once, or a reset link emailed to the user).
   - **Blacklist** – add/remove blocked BSB/account pairs used by the generator validation layer.
   - **Archives** – view either the recent set or the full archive (toggle in the UI). Admins can approve/reject, revert, or delete batches directly from the archive table.
   - **Signup Requests & SaaS Sync** – handle onboarding requests and monitor file sync status if deployed.

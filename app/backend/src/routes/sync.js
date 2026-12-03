@@ -12,7 +12,6 @@ const WINDOWS_SYNC_URL = process.env.WINDOWS_SYNC_URL || 'http://host.docker.int
 const SYNC_TRIGGER_PATH = process.env.SYNC_TRIGGER_PATH || null; // For file-based approach
 const SYNC_TIMEOUT = Number(process.env.SYNC_TIMEOUT || 30000); // 30 seconds
 
-// File handling: ABA files are uploaded as base64 JSON payloads; FOREX TT uses multipart.
 // SSRF protection for the Windows sync service. The URL is env-configured (admin-gated endpoint),
 // but we validate the resolved host against an allowlist before issuing any request to prevent
 // the server being used to reach internal metadata/loopback endpoints.

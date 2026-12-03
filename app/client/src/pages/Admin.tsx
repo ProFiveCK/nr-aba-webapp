@@ -54,7 +54,7 @@ interface SignupRequest {
 }
 
 const SIGNUP_ROLE_OPTIONS: { value: SignupRequest['requested_role']; label: string }[] = [
-    { value: 'user', label: 'ABA / Forex TT' },
+    { value: 'user', label: 'ABA' },
     { value: 'banking', label: 'Banking' },
     { value: 'payroll', label: 'Payroll' },
     { value: 'public_health', label: 'Health Program' },
@@ -149,9 +149,6 @@ interface AccountFormState {
     department_code: string;
     division_code: string;
     notify_on_submission: boolean;
-    /** Only keys this form manages (the FOREX TT notice); the server merges them. */
-    permissions: Record<string, boolean>;
-    original_notify_forex: boolean;
     capabilities: string[];
     /** A preset id, or 'current' to keep what the account has. */
     access: string;
@@ -181,8 +178,6 @@ const EMPTY_FORM: AccountFormState = {
     department_code: '',
     division_code: '00',
     notify_on_submission: false,
-    permissions: {},
-    original_notify_forex: false,
     capabilities: [],
     access: 'leave-staff',
     hr_employee_id: '',
@@ -716,8 +711,6 @@ function UserManagementPanel() {
             department_code: account.department_code || '',
             division_code: account.division_code || '00',
             notify_on_submission: account.notify_on_submission ?? (account.role === 'reviewer'),
-            permissions: { notify_forex_tt_submissions: account.permissions?.notify_forex_tt_submissions === true },
-            original_notify_forex: account.permissions?.notify_forex_tt_submissions === true,
             // Only what was granted to the account itself; sending back derived access would save it as chosen.
             capabilities: account.explicit_capabilities ?? [],
             access: 'current',
@@ -793,9 +786,6 @@ function UserManagementPanel() {
             body.notify_on_submission = false;
         }
 
-        // Only the FOREX TT notice is managed here, and only when it changed; the server merges it.
-        const wantsForexNotice = ['reviewer', 'admin'].includes(form.role) && form.permissions.notify_forex_tt_submissions === true;
-        if (wantsForexNotice !== form.original_notify_forex) body.permissions = { notify_forex_tt_submissions: wantsForexNotice };
         body.capabilities = form.capabilities;
 
         setSaving(true);
@@ -1110,7 +1100,7 @@ function UserManagementPanel() {
                                 className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
                                 placeholder="e.g. 12"
                             />
-                            <p className="mt-1 text-xs font-normal text-gray-500">Two digits. Used to pre-fill batch submissions and FOREX TT requests.</p>
+                            <p className="mt-1 text-xs font-normal text-gray-500">Two digits. Used to pre-fill batch submissions.</p>
                         </label>
                     )}
 
@@ -1209,18 +1199,6 @@ function UserManagementPanel() {
                                         disabled={!canReceiveNotifications}
                                     />
                                     Email me when Fit for Duty batches need review
-                                </label>
-                                <label className={`flex items-center gap-2 text-sm text-gray-700 ${!canReceiveNotifications ? 'opacity-60' : ''}`}>
-                                    <input
-                                        type="checkbox"
-                                        checked={Boolean(form.permissions.notify_forex_tt_submissions)}
-                                        onChange={(e) => setForm({
-                                            ...form,
-                                            permissions: { ...form.permissions, notify_forex_tt_submissions: e.target.checked },
-                                        })}
-                                        disabled={!canReceiveNotifications}
-                                    />
-                                    Email me about new FOREX TT requests
                                 </label>
                             </div>
 

@@ -42,9 +42,9 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
   test('the permissions column no longer grants or denies access', async () => {
     const person = await createAccount(pool, unique('hidden'), { capabilities: ['aba_access', 'hr_access'] });
     await pool.query(`UPDATE reviewers SET permissions = $2::jsonb WHERE id = $1`,
-      [person.reviewer.id, JSON.stringify({ review_forex_tt: true, hr_admin: true, admin: true, aba_access: false })]);
+      [person.reviewer.id, JSON.stringify({ review_aba: true, hr_admin: true, admin: true, aba_access: false })]);
     const permissions = await permissionsOf(person);
-    assert.equal(permissions.review_forex_tt, undefined);
+    assert.equal(permissions.review_aba, undefined);
     assert.equal(permissions.hr_admin, undefined);
     assert.equal(permissions.admin, undefined);
     assert.equal(permissions.aba_access, true, 'a stored denial no longer cancels a tick');
@@ -53,7 +53,7 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
   test('a role adds nothing beyond its ticks; administration comes from the Administrator role only', async () => {
     const reviewer = await createAccount(pool, unique('bare-reviewer'), { role: 'reviewer' });
     const bare = await permissionsOf(reviewer);
-    for (const key of ['review_aba', 'review_forex_tt', 'submit_aba', 'submit_forex_tt']) assert.equal(bare[key], undefined, key);
+    for (const key of ['review_aba', 'submit_aba']) assert.equal(bare[key], undefined, key);
     assert.equal(bare.notify_aba_submissions, true, 'notification preferences still default on for reviewers');
 
     const administrator = await createAccount(pool, unique('bare-admin'), { role: 'admin' });
@@ -68,12 +68,12 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
   });
 
   test('demoting a reviewer and clearing the ticks removes review access', async () => {
-    const person = await createAccount(pool, unique('demote'), { role: 'reviewer', capabilities: ['forex_tt_access', 'review_forex_tt'] });
-    assert.equal((await permissionsOf(person)).review_forex_tt, true);
-    const res = await edit(person.reviewer.id, { role: 'user', department_code: '12', capabilities: ['forex_tt_access'] });
+    const person = await createAccount(pool, unique('demote'), { role: 'reviewer', capabilities: ['aba_access', 'review_aba'] });
+    assert.equal((await permissionsOf(person)).review_aba, true);
+    const res = await edit(person.reviewer.id, { role: 'user', department_code: '12', capabilities: ['aba_access'] });
     assert.equal(res.status, 200);
-    assert.equal((await permissionsOf(person)).review_forex_tt, undefined);
-    assert.equal(res.json.reviewer.permissions.review_forex_tt, undefined, 'the page is shown the same answer');
+    assert.equal((await permissionsOf(person)).review_aba, undefined);
+    assert.equal(res.json.reviewer.permissions.review_aba, undefined, 'the page is shown the same answer');
   });
 
   test('the API accepts only notification preferences in permissions, and full administration is not a tick', async () => {
@@ -81,9 +81,9 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
     const refused = await edit(person.reviewer.id, { permissions: { hr_admin: true } });
     assert.equal(refused.status, 422);
     assert.match(JSON.stringify(refused.json), /not a notification preference/);
-    assert.equal((await edit(person.reviewer.id, { permissions: { notify_forex_tt_submissions: 'yes' } })).status, 422);
-    assert.equal((await edit(person.reviewer.id, { permissions: { notify_forex_tt_submissions: false } })).status, 200);
-    assert.equal((await permissionsOf(person)).notify_forex_tt_submissions, false);
+    assert.equal((await edit(person.reviewer.id, { permissions: { notify_aba_submissions: 'yes' } })).status, 422);
+    assert.equal((await edit(person.reviewer.id, { permissions: { notify_aba_submissions: false } })).status, 200);
+    assert.equal((await permissionsOf(person)).notify_aba_submissions, false);
     assert.equal((await edit(person.reviewer.id, { capabilities: ['admin'] })).status, 422);
 
     const created = await app.call('POST', '/api/reviewers', {
@@ -96,7 +96,7 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
     const created = await app.call('POST', '/api/reviewers', { token: admin.token, body: { email: unique('starter'), role: 'reviewer' } });
     assert.equal(created.status, 201);
     assert.deepEqual(await explicit(created.json.reviewer.id),
-      ['aba_access', 'forex_tt_access', 'public_health_review', 'review_aba', 'review_forex_tt']);
+      ['aba_access', 'public_health_review', 'review_aba']);
   });
 
   test('approving a signup writes no hidden access', async () => {
@@ -107,7 +107,7 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
     assert.equal(res.status, 200);
     const { rows: [row] } = await pool.query('SELECT id, permissions FROM reviewers WHERE email = $1', [email]);
     assert.deepEqual(row.permissions, {});
-    assert.ok((await explicit(row.id)).includes('review_forex_tt'), 'the role starting set is visible as ticks');
+    assert.ok((await explicit(row.id)).includes('review_aba'), 'the role starting set is visible as ticks');
   });
 
   test('the migration keeps every account access the same, moves denials onto scopes and records each change', async () => {
@@ -117,7 +117,7 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
       return account.reviewer.id;
     };
     const reviewer = await make('m-reviewer', 'reviewer', {});
-    const user = await make('m-user', 'user', { review_forex_tt: true, submit_aba: false, notify_forex_tt_submissions: true, keep_me: 1 }, ['aba_access']);
+    const user = await make('m-user', 'user', { review_aba: true, submit_aba: false, notify_aba_submissions: true, keep_me: 1 }, ['aba_access']);
     const narrowedAdmin = await make('m-admin', 'admin', { hr_evidence_read: false });
     const strayAdmin = await make('m-stray', 'user', { admin: true }, ['admin', 'aba_access']);
     const inactive = await make('m-inactive', 'user', {}, [], { status: 'inactive' });
@@ -137,19 +137,19 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
     const { initSchema } = await import('../db.js');
     await initSchema();
 
-    assert.deepEqual(await explicit(reviewer), ['review_aba', 'review_forex_tt', 'submit_aba', 'submit_forex_tt']);
-    assert.deepEqual(await explicit(user), ['aba_access', 'review_forex_tt', 'submit_forex_tt']);
+    assert.deepEqual(await explicit(reviewer), ['review_aba', 'submit_aba']);
+    assert.deepEqual(await explicit(user), ['aba_access', 'review_aba']);
     assert.deepEqual((await pool.query('SELECT permissions FROM reviewers WHERE id = $1', [user])).rows[0].permissions,
-      { notify_forex_tt_submissions: true, keep_me: 1 }, 'preferences and unknown keys stay; access keys go');
+      { notify_aba_submissions: true, keep_me: 1 }, 'preferences and unknown keys stay; access keys go');
 
     const adminGrants = await explicit(narrowedAdmin);
     assert.ok(adminGrants.includes('hr_admin') && adminGrants.includes('review_aba') && adminGrants.includes('tools_access'));
     assert.ok(!adminGrants.includes('hr_evidence_read'), 'a denial on an administrator is kept by not granting it');
     assert.ok(!adminGrants.includes('admin'));
 
-    assert.deepEqual(await explicit(strayAdmin), ['aba_access', 'submit_aba', 'submit_forex_tt']);
+    assert.deepEqual(await explicit(strayAdmin), ['aba_access', 'submit_aba']);
     assert.equal((await lastAudit(pool, 'reviewer.permissions.migrated', strayAdmin)).metadata.admin_capability_removed, true);
-    assert.deepEqual(await explicit(inactive), ['submit_aba', 'submit_forex_tt'], 'kept for reactivation, as before');
+    assert.deepEqual(await explicit(inactive), ['submit_aba'], 'kept for reactivation, as before');
 
     const scopes = (await pool.query('SELECT id, capabilities, revoked_at FROM hr_access_scopes WHERE id = ANY($1::uuid[])',
       [[keptScope, futureScope, blockedScope]])).rows;
@@ -164,7 +164,7 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
     // Runs once: a later denial written by hand is not acted on again.
     await pool.query('UPDATE reviewers SET permissions = $2::jsonb WHERE id = $1', [reviewer, JSON.stringify({ review_aba: false })]);
     await initSchema();
-    assert.deepEqual(await explicit(reviewer), ['review_aba', 'review_forex_tt', 'submit_aba', 'submit_forex_tt']);
+    assert.deepEqual(await explicit(reviewer), ['review_aba', 'submit_aba']);
   });
   test('supporting evidence is no longer a grant: ticks and scope rights are removed and recorded', async () => {
     const holder = await createAccount(pool, unique('evidence'), { capabilities: ['hr_access'] });
@@ -189,6 +189,33 @@ describe('account access has one source', { skip: skipWithoutDatabase }, () => {
     assert.notEqual(byId[only].revoked_at, null, 'an assignment that held only evidence is revoked');
     assert.deepEqual(byId[history].capabilities, ['hr_evidence_read', 'hr_report_read'], 'revoked history is left as it was');
     assert.equal((await edit(holder.reviewer.id, { capabilities: ['hr_access', 'hr_evidence_read'] })).status, 422, 'it can no longer be ticked');
+  });
+  test('the FOREX TT app is gone: its tables are dropped, its ticks and notification preference removed and recorded', async () => {
+    const holder = await createAccount(pool, unique('forex'), { role: 'reviewer', capabilities: ['aba_access'] });
+    // A database from before the removal, with a request that points at the account.
+    await pool.query(`CREATE TABLE forex_tt_requests (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), submitted_by UUID REFERENCES reviewers(id));
+      CREATE TABLE forex_tt_reviews (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), request_id UUID REFERENCES forex_tt_requests(id) ON DELETE CASCADE);
+      CREATE TABLE forex_tt_attachments (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), request_id UUID REFERENCES forex_tt_requests(id) ON DELETE CASCADE)`);
+    await pool.query('INSERT INTO forex_tt_requests (submitted_by) VALUES ($1)', [holder.reviewer.id]);
+    // Written directly: the account page can no longer grant them.
+    for (const key of ['forex_tt_access', 'review_forex_tt']) {
+      await pool.query('INSERT INTO reviewer_capabilities (reviewer_id, capability) VALUES ($1, $2)', [holder.reviewer.id, key]);
+    }
+    await pool.query('UPDATE reviewers SET permissions = $2::jsonb WHERE id = $1',
+      [holder.reviewer.id, JSON.stringify({ notify_forex_tt_submissions: true, notify_aba_submissions: false })]);
+    const { initSchema } = await import('../db.js');
+    await initSchema();
+    assert.deepEqual(await explicit(holder.reviewer.id), ['aba_access']);
+    assert.deepEqual((await lastAudit(pool, 'reviewer.capability.retired', holder.reviewer.id)).metadata.capabilities,
+      ['forex_tt_access', 'review_forex_tt']);
+    assert.deepEqual((await pool.query('SELECT permissions FROM reviewers WHERE id = $1', [holder.reviewer.id])).rows[0].permissions,
+      { notify_aba_submissions: false }, 'other preferences stay');
+    assert.equal((await edit(holder.reviewer.id, { capabilities: ['aba_access', 'forex_tt_access'] })).status, 422, 'it can no longer be ticked');
+    const { rows: [left] } = await pool.query(
+      "SELECT to_regclass('forex_tt_requests') AS requests, to_regclass('forex_tt_reviews') AS reviews, to_regclass('forex_tt_attachments') AS attachments");
+    assert.deepEqual(left, { requests: null, reviews: null, attachments: null });
+    assert.equal((await app.call('DELETE', `/api/reviewers/${holder.reviewer.id}`, { token: admin.token })).status, 204,
+      'an account that raised a TT request can be deleted');
   });
   test('a leave-only account holds Leave access only, by one rule for writes, reads and the page', async () => {
     const staff = await createAccount(pool, unique('leave-only'), { capabilities: ['hr_access', 'hr_leave_apply'] });

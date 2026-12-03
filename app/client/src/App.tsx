@@ -16,7 +16,6 @@ import { Dashboard } from './pages/Dashboard';
 // there — which they did when these were imported up front.
 const AbaWorkflow = lazy(() => import('./pages/AbaWorkflow').then((m) => ({ default: m.AbaWorkflow })));
 const Tools = lazy(() => import('./pages/Tools').then((m) => ({ default: m.Tools })));
-const ForexTTApp = lazy(() => import('./pages/ForexTTApp').then((m) => ({ default: m.ForexTTApp })));
 const PublicHealthApp = lazy(() => import('./pages/PublicHealthApp').then((m) => ({ default: m.PublicHealthApp })));
 // Participants sign in to their own portal, apart from staff accounts.
 const ParticipantPortal = lazy(() => import('./pages/ParticipantPortal').then((m) => ({ default: m.ParticipantPortal })));
@@ -51,7 +50,6 @@ function AuthedRoutes() {
         <Route path="banking/*" element={<Banking />} />
         <Route path="payroll/*" element={<Payroll />} />
         <Route path="tools/*" element={<Tools />} />
-        <Route path="forex-tt/*" element={<ForexTTApp />} />
         <Route path="fit-for-duty/*" element={<PublicHealthApp />} />
         <Route path="leave/*" element={<LeaveApp />} />
         <Route path="policies/*" element={<PoliciesApp />} />

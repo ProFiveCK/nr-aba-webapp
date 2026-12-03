@@ -134,10 +134,10 @@ describe('account administration routes', { skip: skipWithoutDatabase }, () => {
     const admin = await createAccount(pool, unique('perm-admin'), { role: 'admin' });
     const person = await createAccount(pool, unique('perm-person'), { role: 'reviewer' });
     await pool.query(`UPDATE reviewers SET permissions = '{"hr_leave_approve": false, "keep_me": true}'::jsonb WHERE id = $1`, [person.reviewer.id]);
-    const res = await edit(admin, person.reviewer.id, { permissions: { notify_forex_tt_submissions: true } });
+    const res = await edit(admin, person.reviewer.id, { permissions: { notify_aba_submissions: true } });
     assert.equal(res.status, 200);
     const { rows: [row] } = await pool.query('SELECT permissions FROM reviewers WHERE id = $1', [person.reviewer.id]);
-    assert.deepEqual(row.permissions, { hr_leave_approve: false, keep_me: true, notify_forex_tt_submissions: true },
+    assert.deepEqual(row.permissions, { hr_leave_approve: false, keep_me: true, notify_aba_submissions: true },
       'an explicit denial and unrelated keys survive');
   });
 

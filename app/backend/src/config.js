@@ -71,16 +71,6 @@ export const SYNC_ALLOWED_HOSTS = String(process.env.SYNC_ALLOWED_HOSTS || '')
 
 export const WORKFLOW_GUIDE_TEXT = `Workflow Guide:\n\n1. Level 1 users prepare an ABA file in the Generator, enter the PD#, add notes, and click Commit.\n2. Reviewers are notified by email, open the Reviewer tab, and approve or reject the batch.\n3. If rejected, the submitter fixes their copy (upload via Reader → Load) and resubmits.\n4. Once approved, reviewers/admins can download the ABA from the archive; admins can delete batches when finished.`;
 
-// File upload limits
-export const FOREX_TT_MAX_FILE_BYTES = 10 * 1024 * 1024;
-export const FOREX_TT_ALLOWED_MIMES = new Set([
-  'application/pdf',
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-]);
-export const FOREX_TT_ALLOWED_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg']);
-
 // Policies & Procedures. The kinds of document the library holds, and the
 // files a document may carry (attachments to download, and the pictures in
 // its text). The server sends the kinds to the UI, so this is the one list.
@@ -99,9 +89,6 @@ export const PERMISSIONS = {
   SUBMIT_ABA: 'submit_aba',
   REVIEW_ABA: 'review_aba',
   NOTIFY_ABA_SUBMISSIONS: 'notify_aba_submissions',
-  SUBMIT_FOREX_TT: 'submit_forex_tt',
-  REVIEW_FOREX_TT: 'review_forex_tt',
-  NOTIFY_FOREX_TT_SUBMISSIONS: 'notify_forex_tt_submissions',
   // Fit for Duty access is three levels, each including the one before
   // (services/publicHealthAccess.js). View: every list and report, no
   // changes and no bank details. Edit: also registers and updates
@@ -128,7 +115,6 @@ export const PERMISSIONS = {
   BANKING_ACCESS: 'banking_access',
   PAYROLL_ACCESS: 'payroll_access',
   TOOLS_ACCESS: 'tools_access',
-  FOREX_TT_ACCESS: 'forex_tt_access',
   // Policies & Procedures. Reading needs no tick: every signed-in account,
   // Leave-only staff logins included, reads what has been published.
   POLICY_EDIT: 'policy_edit',
@@ -148,15 +134,6 @@ export const CAPABILITY_CATALOGUE = [
       { key: PERMISSIONS.ABA_ACCESS, label: 'Open the ABA app' },
       { key: PERMISSIONS.SUBMIT_ABA, label: 'Prepare and submit batches' },
       { key: PERMISSIONS.REVIEW_ABA, label: 'Review and reject batches' },
-    ],
-  },
-  {
-    app: 'forex-tt',
-    label: 'FOREX TT',
-    capabilities: [
-      { key: PERMISSIONS.FOREX_TT_ACCESS, label: 'Open the FOREX TT app' },
-      { key: PERMISSIONS.SUBMIT_FOREX_TT, label: 'Raise TT requests' },
-      { key: PERMISSIONS.REVIEW_FOREX_TT, label: 'Process and approve TT requests' },
     ],
   },
   {
@@ -227,13 +204,12 @@ export const LEAVE_ONLY_CAPABILITIES = ALL_CAPABILITIES.filter(isLeaveOnlyKey);
 
 // Per-account notification preferences. These are the only keys the
 // reviewers.permissions column may still hold; it no longer grants access.
-export const PREFERENCE_KEYS = [PERMISSIONS.NOTIFY_ABA_SUBMISSIONS, PERMISSIONS.NOTIFY_FOREX_TT_SUBMISSIONS];
+export const PREFERENCE_KEYS = [PERMISSIONS.NOTIFY_ABA_SUBMISSIONS];
 
 // Apps a person can request on the public signup form, and what approving that
 // request grants. Requesting access is per-app; the admin still sets the role.
 export const SIGNUP_APPS = [
   { id: 'aba', label: 'ABA Payments', grants: [PERMISSIONS.ABA_ACCESS, PERMISSIONS.SUBMIT_ABA] },
-  { id: 'forex-tt', label: 'FOREX TT', grants: [PERMISSIONS.FOREX_TT_ACCESS, PERMISSIONS.SUBMIT_FOREX_TT] },
   { id: 'banking', label: 'Banking', grants: [PERMISSIONS.BANKING_ACCESS] },
   { id: 'payroll', label: 'Payroll', grants: [PERMISSIONS.PAYROLL_ACCESS] },
   { id: 'public-health', label: 'Fit for Duty', grants: [PERMISSIONS.PUBLIC_HEALTH_VIEW] },
@@ -255,15 +231,13 @@ export function capabilitiesForApps(appIds = []) {
 // grants when an account is created or a signup approved; a role never grants
 // anything at request time, so each one stays visible and removable.
 export const ROLE_CAPABILITIES = {
-  user: [PERMISSIONS.ABA_ACCESS, PERMISSIONS.FOREX_TT_ACCESS],
+  user: [PERMISSIONS.ABA_ACCESS],
   banking: [PERMISSIONS.BANKING_ACCESS],
   payroll: [PERMISSIONS.PAYROLL_ACCESS],
   public_health: [PERMISSIONS.PUBLIC_HEALTH_MANAGE],
   reviewer: [
     PERMISSIONS.ABA_ACCESS,
-    PERMISSIONS.FOREX_TT_ACCESS,
     PERMISSIONS.REVIEW_ABA,
-    PERMISSIONS.REVIEW_FOREX_TT,
     PERMISSIONS.PUBLIC_HEALTH_REVIEW,
   ],
   admin: ALL_CAPABILITIES,
@@ -274,11 +248,6 @@ export { PUBLIC_HEALTH_TIERS } from './lib/fitForDutyRules.js';
 
 // Leave application state machine
 export const HR_LEAVE_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'];
-
-// FOREX TT state machine
-export const FOREX_TT_STATUSES = [
-  'draft', 'submitted', 'claimed', 'processing', 'needs_changes', 'approved', 'cancelled'
-];
 
 // Batch workflow pipelines. Departmental ABA is filed as 'submitted' and stays
 // there unless a reviewer rejects it; public health batches are authoritative

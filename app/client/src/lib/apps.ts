@@ -6,7 +6,6 @@ import {
   Landmark,
   Wallet,
   Wrench,
-  Globe,
   Activity,
   CalendarDays,
   LayoutDashboard,
@@ -19,7 +18,6 @@ export type AppId =
   | 'banking'
   | 'payroll'
   | 'tools'
-  | 'forex-tt'
   | 'public-health'
   | 'hr'
   | 'policies'
@@ -88,16 +86,6 @@ export const APPS: AppDef[] = [
     capability: 'tools_access',
     description: 'SaaS subscriptions and utility tools.',
     color: 'bg-gray-600',
-  },
-  {
-    id: 'forex-tt',
-    path: 'forex-tt',
-    label: 'FOREX TT',
-    shortLabel: 'FOREX TT',
-    icon: Globe,
-    capability: 'forex_tt_access',
-    description: 'Foreign currency telegraphic transfer requests and reviews.',
-    color: 'bg-sky-600',
   },
   {
     id: 'public-health',

@@ -12,9 +12,10 @@ import type { ApprovalChain, EmployeeProfile, ServicePeriod, WorkPattern } from 
 import type { OrgDepartment } from './types';
 import { ReviewRecordReference } from './ReviewRecordName';
 import { reviewRecordLabel } from './reviewRecordNames';
+import { SignatureFileField, StoredSignature } from './EmployeeSignature';
 
 const ROOT = '/hr/directory';
-type Action = 'details' | 'placement' | 'service' | 'correct_service' | 'close_service' | 'identifier' | 'link' | 'unlink';
+type Action = 'details' | 'placement' | 'service' | 'correct_service' | 'close_service' | 'identifier' | 'link' | 'unlink' | 'signature' | 'remove_signature';
 export function EmployeeDetails({ profile, departments, patterns, central, onClose, onChanged, onLoginSetup, embedded=false }: { onLoginSetup?: () => void; embedded?:boolean; central: boolean; profile: EmployeeProfile; departments: OrgDepartment[]; patterns: WorkPattern[]; onClose: () => void; onChanged: () => Promise<void> }) {
     const employee = profile.employee;
     const matchingDepartments=departments.filter(d=>d.name.toLowerCase()===(employee.department_code||'').toLowerCase());
@@ -24,6 +25,7 @@ export function EmployeeDetails({ profile, departments, patterns, central, onClo
     const [action, setAction] = useState<Action | null>(null), [period, setPeriod] = useState<ServicePeriod | null>(null);
     const [onDate, setOnDate] = useState(todayIsoDate), [previewDate, setPreviewDate] = useState('');
     const [chain, setChain] = useState<ApprovalChain | null>(null), [error, setError] = useState(''), [previewBusy, setPreviewBusy] = useState(false);
+    const [signature, setSignature] = useState<Blob | null>(null);
     const preview = useCallback(async (date: string) => {
         setPreviewBusy(true); setError('');
         try { setChain(await apiClient.get<ApprovalChain>(`${ROOT}/${employee.id}/approval-chain?on_date=${date}`)); setPreviewDate(date); }
@@ -32,8 +34,8 @@ export function EmployeeDetails({ profile, departments, patterns, central, onClo
     useEffect(() => { if(!embedded)void preview(todayIsoDate()); }, [embedded,preview, employee.department_id, employee.division_id, employee.status]);
     async function saved() { await onChanged(); setAction(null); }
     if (action) {
-        const titles: Record<Action, string> = { details: 'Edit employee details', placement: 'Update organisation placement', service: 'Add appointment', correct_service: 'Correct appointment', close_service: 'End appointment', identifier: 'Record Payroll ID', link: 'Link a verified login', unlink: 'Unlink login' };
-        return <ActionDialog reasonRequired={action==='correct_service'} automaticReason={action==='placement'?'Recorded the employee’s selected department, parent unit and division placement.':undefined} title={titles[action]} description={employee.display_name} onClose={() => setAction(null)} onSave={async (data) => {
+        const titles: Record<Action, string> = { signature: employee.signature_uploaded_at ? 'Replace signature' : 'Upload signature', remove_signature: 'Remove signature', details: 'Edit employee details', placement: 'Update organisation placement', service: 'Add appointment', correct_service: 'Correct appointment', close_service: 'End appointment', identifier: 'Record Payroll ID', link: 'Link a verified login', unlink: 'Unlink login' };
+        return <ActionDialog saveLabel={action==='remove_signature'?'Remove':undefined} reasonRequired={action==='correct_service'} automaticReason={action==='placement'?'Recorded the employee’s selected department, parent unit and division placement.':undefined} title={titles[action]} description={employee.display_name} onClose={() => setAction(null)} onSave={async (data) => {
             const reason = value(data, 'reason'), base = `${ROOT}/${employee.id}`;
             if (action === 'details') await apiClient.put(`${base}/details`, { display_name: value(data,'display_name'), position_title: value(data,'position_title') || null, email: value(data,'email') || null, status: value(data,'status'), manager_id: value(data,'manager_id') || null, reason });
             if (action === 'placement') await apiClient.put(`${base}/organisation`, { department_id: value(data,'department_id'), division_id: value(data,'division_id') || null, reason });
@@ -45,6 +47,12 @@ export function EmployeeDetails({ profile, departments, patterns, central, onClo
                 await apiClient.put(`${base}/account-link`, { reviewer_id: value(data,'reviewer_id'), reason });
             }
             if (action === 'unlink') await apiClient.put(`${base}/account-link`, { reviewer_id: null, reason });
+            if (action === 'signature') {
+                if (!signature) throw new Error('Choose the scanned signature.');
+                const upload = new FormData(); upload.append('reason', reason); upload.append('signature', signature, 'signature.png');
+                await apiClient.upload(`${base}/signature`, upload);
+            }
+            if (action === 'remove_signature') await apiClient.delete(`${base}/signature`, { body: JSON.stringify({ reason }) });
             await saved();
         }}>
             {action === 'details' && <>
@@ -70,12 +78,15 @@ export function EmployeeDetails({ profile, departments, patterns, central, onClo
             </>}
             {action === 'close_service' && period && <><p className="text-sm text-gray-600">Preserve the period beginning {formatDate(period.start_date)}. A close can only shorten its dates.</p><Field label="Final service day"><AustralianDateInput className={inputClass}  name="end_date" required min={period.start_date} max={period.end_date || undefined} defaultValue={period.end_date || ''} /></Field></>}
             {action === 'link' && <><p className="text-sm text-gray-600">Verify the individual's identity and Payroll record before linking. Both affected accounts must sign in again after a link changes.</p><DirectoryPicker kind="accounts" name="reviewer_id" label="Portal account" employeeId={employee.id} initialId={employee.reviewer_id || ''} initialLabel={employee.account_name || ''} /></>}
+            {action === 'signature' && <SignatureFileField onChange={setSignature} />}
+            {action === 'remove_signature' && <p className="text-sm text-gray-600">Leave forms will print without this signature.</p>}
             {action === 'unlink' && <p className="text-sm text-gray-600">Unlink {employee.account_name || employee.account_email}. This retains employee history and revokes the affected login's sessions.</p>}
         </ActionDialog>;
     }
     const content = <div className="space-y-5"><ReviewRecordReference name={employee.display_name}/>{!central && <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">You may update details within your assigned scope. Central HR manages identities, department placement, appointments and leave types.</p>}
             <section className="app-panel space-y-4 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Employee details</h3><Button variant="secondary" onClick={() => setAction('details')}>Edit details</Button></div>
-                <dl className="grid gap-x-6 gap-y-5 text-sm sm:grid-cols-2 [&_dd]:mt-1 [&_dd]:break-words [&_dd]:font-medium [&_dd]:text-gray-900"><div><dt className="text-gray-500">Position</dt><dd>{employee.position_title || 'Not recorded'}</dd></div><div><dt className="text-gray-500">Contact</dt><dd className="break-words">{employee.email || 'Not recorded'}</dd></div><div><dt className="text-gray-500">Reporting manager</dt><dd>{employee.manager_name || 'Not recorded'}</dd></div><div><dt className="text-gray-500">Employment start date</dt><dd>{employee.join_date ? formatDate(employee.join_date) : 'Not recorded'}</dd></div></dl>
+                <dl className="grid gap-x-6 gap-y-5 text-sm sm:grid-cols-2 [&_dd]:mt-1 [&_dd]:break-words [&_dd]:font-medium [&_dd]:text-gray-900"><div><dt className="text-gray-500">Position</dt><dd>{employee.position_title || 'Not recorded'}</dd></div><div><dt className="text-gray-500">Contact</dt><dd className="break-words">{employee.email || 'Not recorded'}</dd></div><div><dt className="text-gray-500">Reporting manager</dt><dd>{employee.manager_name || 'Not recorded'}</dd></div><div><dt className="text-gray-500">Employment start date</dt><dd>{employee.join_date ? formatDate(employee.join_date) : 'Not recorded'}</dd></div>
+                    <div className="sm:col-span-2"><dt className="text-gray-500">Signature</dt><dd className="flex flex-wrap items-end gap-2">{employee.signature_uploaded_at ? <StoredSignature employeeId={employee.id} version={employee.signature_uploaded_at} /> : <span>Not uploaded</span>}<Button variant="ghost" onClick={() => { setSignature(null); setAction('signature'); }}>{employee.signature_uploaded_at ? 'Replace' : 'Upload'}</Button>{employee.signature_uploaded_at && <Button variant="ghost" onClick={() => setAction('remove_signature')}>Remove</Button>}</dd></div></dl>
                 {central && <Button variant="secondary" onClick={() => setAction('placement')}>Update department</Button>}
             </section>
             <section className="app-panel space-y-4 p-5"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Appointment & work schedule</h3>{central && <Button variant="secondary" onClick={() => setAction('service')}>Add appointment</Button>}</div>

@@ -11,6 +11,8 @@ import { withTransaction } from '../lib/transaction.js';
 import { syncServiceStart } from '../services/governmentLeave.js';
 import payrollEmployeeImportRouter from './payrollEmployeeImport.js';
 import { createManagedEmployee, createWorkPattern, listLinkableAccounts, updateManagedEmployee } from '../services/employeeManagement.js';
+import { employeeSignature, removeEmployeeSignature, saveEmployeeSignature, signatureUpload } from '../services/employeeSignatures.js';
+import { ROUTINE_REASON, routineReason } from '../middleware/routineReason.js';
 import {
   NOMINATION_LEVELS, EMPLOYMENT_CATEGORIES, addEmployeeExternalId, addServicePeriod, assignLeaveApprover, closeApprovalAssignment, closeServicePeriod,
   assignAccountEmployee, employeeProfile, listEmployeeDirectory, previewApprovalChain, provisionEmployeeAccount, setEmployeeAccount, setEmployeeOrganisation,
@@ -168,6 +170,27 @@ router.get('/approval-assignments', centralHr, [query('page').optional().isInt({
 router.post('/approval-assignments/:id/close', centralHr, [employeeId, reason, dateOnly('end_date', true)], async (req, res) => {
   if (!handleValidation(req, res)) return;
   res.json(await closeApprovalAssignment(pool, { assignmentId: req.params.id, endDate: req.body.end_date, actor: actor(req), reason: req.body.reason }));
+});
+
+// The staff member's scanned signature, printed on approved leave forms on the
+// applicant line and, for a head of division who approved, the Section Head line.
+router.get('/:id/signature', staffHr, [employeeId], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  if (!(await canAccessEmployee(pool,req.user,req.params.id,'hr_officer'))) throw new ServiceError(404,'Employee not found.');
+  const signature = await employeeSignature(pool, req.params.id);
+  if (!signature) throw new ServiceError(404,'No signature uploaded.');
+  res.set({ 'Content-Type': signature.content_type, 'X-Content-Type-Options': 'nosniff' }).send(signature.image_data);
+});
+// Multipart bodies are read here, after the router-wide routine-reason step.
+router.post('/:id/signature', staffHr, [employeeId], signatureUpload, routineReason, async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  res.json(await saveEmployeeSignature(pool, { employeeId: req.params.id, signature: req.signature, actor: actor(req),
+    reason: req.body?.reason || ROUTINE_REASON, authorize: client => assertEmployeeScope(client,req.user,req.params.id,'hr_officer') }));
+});
+router.delete('/:id/signature', staffHr, [employeeId], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  res.json(await removeEmployeeSignature(pool, { employeeId: req.params.id, actor: actor(req),
+    reason: req.body?.reason || ROUTINE_REASON, authorize: client => assertEmployeeScope(client,req.user,req.params.id,'hr_officer') }));
 });
 
 router.get('/:id/approval-chain', staffHr, [employeeId, query('on_date').matches(/^\d{4}-\d{2}-\d{2}$/).isISO8601({ strict: true })], async (req, res) => {

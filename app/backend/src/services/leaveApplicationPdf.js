@@ -27,12 +27,22 @@ const FIELDS = {
   total: { x: 38, right: 232, line: 260 },
 };
 
-// The signature lines stay blank for a wet signature. The electronic record
-// is printed beneath each line as two small lines beside its printed caption
-// ("Applicant Signature", "Section Head"), within the signature line's width.
+// The electronic record is printed beneath each signature line as two small
+// lines beside its printed caption ("Applicant Signature", "Section Head"),
+// within the signature line's width.
 const SIGNATURE_NOTES = {
   applicant: { x: 108, right: 201, baselines: [592.6, 599.8] },
   sectionHead: { x: 271, right: 375, baselines: [592.6, 599.8] },
+};
+// The space above each signature line (top at 585.5) where a scanned
+// signature on file is drawn, sitting on the line: 149 x 22.5 points, the
+// same shape as the preview shown when it is uploaded. The top stays clear of
+// the second "Reason for leave" line at 563. Without a signature on file the
+// line stays blank for a wet signature; the Head of Department line is always
+// left blank for signing by hand.
+export const SIGNATURE_BOXES = {
+  applicant: { left: 40, right: 189, top: 564.5, bottom: 587 },
+  sectionHead: { left: 224, right: 373, top: 564.5, bottom: 587 },
 };
 
 // Left edge and baseline of each printed tick box in Section 3.
@@ -149,6 +159,20 @@ function totalRequested(form) {
   return dayCount(form.days);
 }
 
+// A scanned signature ({ content_type, image_data }) scaled to fit its box,
+// keeping its shape, left-aligned and resting on the signature line. An
+// unreadable image is left off rather than failing the whole form.
+async function drawSignature(pdf, page, box, signature) {
+  if (!signature?.image_data) return;
+  let image;
+  try {
+    image = signature.content_type === 'image/png' ? await pdf.embedPng(signature.image_data) : await pdf.embedJpg(signature.image_data);
+  } catch { return; }
+  const scale = Math.min((box.right - box.left) / image.width, (box.bottom - box.top) / image.height);
+  const width = image.width * scale, height = image.height * scale;
+  page.drawImage(image, { x: box.left, y: page.getHeight() - box.bottom, width, height });
+}
+
 export async function generateLeaveApplicationPdf(form, { firstPageOnly = false } = {}) {
   const pdf = await PDFDocument.load(TEMPLATE);
   const page = pdf.getPage(0);
@@ -223,14 +247,18 @@ export async function generateLeaveApplicationPdf(form, { firstPageOnly = false 
       REASON.x, REASON.baselines[0], { size: 9, bold: true });
   }
 
-  // The applicant and Section Head still sign on the lines; the electronic
-  // submission and approval are recorded beneath them, beside each caption.
+  // The applicant's and the Section Head's scanned signatures on file are
+  // drawn on their lines; the electronic submission and approval are
+  // recorded beneath them, beside each caption.
   const signatureNote = (key, lines) => {
     const n = SIGNATURE_NOTES[key];
     lines.forEach((line, index) => text(line, n.x, n.baselines[index], { size: 6, minSize: 4.75, maxWidth: n.right - n.x }));
   };
+  await drawSignature(pdf, page, SIGNATURE_BOXES.applicant, form.applicant_signature);
+  await drawSignature(pdf, page, SIGNATURE_BOXES.sectionHead, form.section_head_signature);
   if (form.applied_at) signatureNote('applicant', ['Submitted electronically', dateOnly(form.applied_at)]);
-  signatureNote('sectionHead', [`Approved electronically ${dateOnly(form.approved_at)}`.trim(), form.approved_by_name || 'Recorded approver']);
+  signatureNote('sectionHead', [`Approved electronically ${dateOnly(form.section_head_approved_at || form.approved_at)}`.trim(),
+    form.section_head_name || form.approved_by_name || 'Recorded approver']);
 
   // --- Section 4: HR verification ------------------------------------------
   const cellCentre = ([left, right]) => (left + right) / 2;

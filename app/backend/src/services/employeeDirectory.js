@@ -73,8 +73,10 @@ export async function listEmployeeDirectory(pool, { page = 1, pageSize = 50, sea
 export async function employeeProfile(pool, employeeId) {
   const { rows: [employee] } = await pool.query(
     `SELECT e.id,e.display_name,e.position_title,e.email,e.status,e.reviewer_id,e.department_id,e.division_id,e.department_code,e.division_code,e.leave_policy_regime,
-       e.manager_id,m.display_name AS manager_name,e.join_date,r.display_name AS account_name,r.email AS account_email,r.account_type,r.status AS account_status
-       FROM hr_employees e LEFT JOIN hr_employees m ON m.id=e.manager_id LEFT JOIN reviewers r ON r.id=e.reviewer_id WHERE e.id = $1`, [employeeId]
+       e.manager_id,m.display_name AS manager_name,e.join_date,r.display_name AS account_name,r.email AS account_email,r.account_type,r.status AS account_status,
+       s.uploaded_at AS signature_uploaded_at
+       FROM hr_employees e LEFT JOIN hr_employees m ON m.id=e.manager_id LEFT JOIN reviewers r ON r.id=e.reviewer_id
+       LEFT JOIN hr_employee_signatures s ON s.employee_id=e.id WHERE e.id = $1`, [employeeId]
   );
   if (!employee) throw notFound('Employee not found.');
   const [{ rows: externalIds }, { rows: servicePeriods }, { rows: accountLinks }] = await Promise.all([

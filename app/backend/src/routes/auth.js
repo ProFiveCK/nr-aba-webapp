@@ -22,22 +22,20 @@ import {
   resolveGoogleIdentity,
 } from '../services/googleAuthService.js';
 import { clearLoginAttempts, isAccountLocked, recordLoginAttempt } from '../services/loginAttempts.js';
-import { notifyAdminsOfSignupRequest, sendMail, sendSignupVerificationEmail } from '../services/mailService.js';
+import { notifyAdminsOfSignupRequest, sendSignupVerificationEmail } from '../services/mailService.js';
 import { lowerEmail } from '../utils/helpers.js';
 import { actorFrom, recordAudit } from '../services/auditService.js';
 import {
-  FRONTEND_BASE_URL,
   GOOGLE_CLIENT_ID,
   PASS_HASH_ROUNDS,
   PASSWORD_MIN_LENGTH,
-  REPLY_TO,
   SIGNUP_APP_IDS,
   SIGNUP_APPS,
   SIGNUP_ROLES,
-  WORKFLOW_GUIDE_TEXT,
 } from '../config.js';
 
 import { activateEmployee } from '../services/employeeOnboarding.js';
+import { emailResetLink } from '../services/passwordResetLink.js';
 const router = express.Router();
 router.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.post('/activate-leave',[body('token').isString().matches(/^[a-f0-9]{64}$/),body('new_password').isString().isLength({min:PASSWORD_MIN_LENGTH,max:72})],async(req,res)=>{
@@ -486,51 +484,14 @@ router.post(
     }
     
     const user = rows[0];
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-    
-    // Store reset token (replace existing if any)
-    await pool.query(
-      `INSERT INTO password_reset_tokens (reviewer_id, token, expires_at)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (reviewer_id) DO UPDATE SET 
-         token = EXCLUDED.token, 
-         expires_at = EXCLUDED.expires_at, 
-         created_at = NOW()`,
-      // Stored hashed: a copy of the table cannot be used to reset anyone.
-      [user.id, sha256Hex(resetToken), expiresAt]
-    );
     await recordAudit({
       actor: { id: null, email, ip: req.ip },
       action: 'password.reset_requested',
       entityType: 'reviewer',
       entityId: user.id,
     });
-    
-    // Send reset email
-    try {
-      const resetUrl = `${FRONTEND_BASE_URL}#reset-password=${resetToken}`;
-      await sendMail({
-        to: email,
-        replyTo: REPLY_TO,
-        subject: 'Reset your Naoero Treasury account password',
-        text: `Hello ${user.display_name || 'User'},
-
-You requested a password reset for your Naoero Treasury account.
-
-Click the link below to reset your password:
-${resetUrl}
-
-This link will expire in 1 hour.
-
-If you did not request this reset, please ignore this email.
-
-${WORKFLOW_GUIDE_TEXT}
-`
-      });
-    } catch (err) {
-      console.error('Failed to send password reset email', err);
-    }
+    // A failed send is logged there and not reported: the answer is the same either way.
+    await emailResetLink(user);
     
     res.json(successResponse);
   }
@@ -582,6 +543,8 @@ router.post(
       res.status(403).json({ message: 'Account is inactive.' });
       return;
     }
+    // A new password ends a sign-in lockout, as an administrator's reset does.
+    await clearLoginAttempts(`account:${outcome.reviewer_id}`);
     await recordAudit({
       actor: { id: null, email: outcome.email, ip: req.ip },
       action: 'password.reset',

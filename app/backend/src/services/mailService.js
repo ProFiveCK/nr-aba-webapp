@@ -175,23 +175,6 @@ If you did not ask for an account, ignore this email and no account will be crea
   return sendMail({ to: email, replyTo: REPLY_TO, subject: 'Confirm your email for the Naoero Treasury Portal', text });
 }
 
-async function sendReviewerPasswordResetEmail({ email, display_name, role }, tempPassword) {
-  const name = display_name || email;
-  const roleLabel = role ? role.charAt(0).toUpperCase() + role.slice(1) : 'account';
-  const loginUrl = FRONTEND_BASE_URL;
-  const text = `Hi ${name},
-
-Your ${roleLabel.toLowerCase()} password has been reset. Use the temporary password below to sign in; you will be prompted to set a new password immediately afterwards.
-
-Login: ${loginUrl}
-Email: ${email}
-Temporary password: ${tempPassword}
-
-If you did not request this change, contact an administrator immediately.
-`;
-  await sendMail({ to: email, subject: 'Naoero Treasury Portal password reset', text });
-}
-
 async function notifyAdminsOfSignupRequest({ email, name, departmentCode, requestedRole }) {
   if (!mailTransport || testingModeEnabled) return;
   
@@ -417,7 +400,6 @@ export {
   refreshTestingModeSetting,
   reloadMailTransport,
   sendMail,
-  sendReviewerPasswordResetEmail,
   sendReviewerWelcomeEmail,
   sendSignupVerificationEmail,
   testingModeEnabled,

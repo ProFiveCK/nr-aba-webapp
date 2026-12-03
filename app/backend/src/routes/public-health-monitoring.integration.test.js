@@ -13,7 +13,7 @@ describe('fit for duty monitoring', { skip: skipWithoutDatabase }, () => {
   let officerCall;
   let staffCall;
   let viewerCall;
-  let entryCall;
+  let treasuryCall;
   let today;
 
   const as = (account) => (method, path, body) => app.call(method, `/api/public-health${path}`, { token: account.token, body });
@@ -36,11 +36,11 @@ describe('fit for duty monitoring', { skip: skipWithoutDatabase }, () => {
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
     app = await startApp({ '/api/public-health': router });
-    const account = (email, tick) => createAccount(pool, email, { role: 'public_health', capabilities: ['public_health_access', tick] });
+    const account = (email, tick) => createAccount(pool, email, { role: 'public_health', capabilities: [tick] });
     officerCall = as(await account('mon-officer@test', 'public_health_manage'));
-    staffCall = as(await account('mon-staff@test', 'public_health_assess'));
+    staffCall = as(await account('mon-staff@test', 'public_health_edit'));
     viewerCall = as(await account('mon-viewer@test', 'public_health_view'));
-    entryCall = as(await account('mon-entry@test', 'public_health_register'));
+    treasuryCall = as(await account('mon-treasury@test', 'public_health_review'));
     today = (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date::text AS d")).rows[0].d;
   });
   after(async () => {
@@ -96,7 +96,7 @@ describe('fit for duty monitoring', { skip: skipWithoutDatabase }, () => {
     await officerCall('POST', '/objectives', { objective: 'Everyone takes part', indicator: 'participation', target: 80 });
     await officerCall('POST', '/objectives', { objective: 'Hold sessions', indicator: 'sessions', target: 1 });
 
-    assert.equal((await entryCall('GET', `/monitoring?from=${today}&to=${today}`)).status, 403);
+    assert.equal((await treasuryCall('GET', `/monitoring?from=${today}&to=${today}`)).status, 403);
     assert.equal((await viewerCall('GET', `/monitoring?from=${today}&to=2000-01-01`)).status, 400);
     const report = await viewerCall('GET', `/monitoring?from=${today}&to=${today}`);
     assert.equal(report.status, 200, JSON.stringify(report.json));

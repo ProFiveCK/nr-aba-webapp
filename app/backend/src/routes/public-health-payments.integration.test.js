@@ -63,10 +63,10 @@ describe('Fit for Duty payments', { skip: skipWithoutDatabase }, () => {
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
     app = await startApp({ '/api/public-health': router });
-    const ffd = (...ticks) => ({ role: 'public_health', capabilities: ['public_health_access', ...ticks] });
+    const ffd = (...ticks) => ({ role: 'public_health', capabilities: [...ticks] });
     accounts.officer = await createAccount(pool, 'ffd-pay-officer@test', ffd('public_health_manage'));
     accounts.viewer = await createAccount(pool, 'ffd-pay-viewer@test', ffd('public_health_view'));
-    accounts.entry = await createAccount(pool, 'ffd-pay-entry@test', ffd('public_health_assess', 'public_health_register'));
+    accounts.treasury = await createAccount(pool, 'ffd-pay-treasury@test', ffd('public_health_review'));
     ({ rows: tiers } = await pool.query('SELECT code, monthly_amount FROM public_health_tiers'));
     await pool.query("UPDATE public_health_tiers SET monthly_amount = CASE code WHEN 'LV1' THEN 100 WHEN 'LV2' THEN 150 WHEN 'LV3' THEN 200 ELSE 0 END");
     ({ rows: [{ id: departmentId }] } = await pool.query(
@@ -105,9 +105,7 @@ describe('Fit for Duty payments', { skip: skipWithoutDatabase }, () => {
     assert.equal((await rowOf(next, held)).hold_reason, 'Bank details being checked');
 
     assert.equal((await as('viewer')('GET', `/participants/${held}`)).json.payment_hold, 'Bank details being checked');
-    const entryView = (await as('entry')('GET', `/participants/${held}`)).json;
-    assert.equal('payment_hold' in entryView, false);
-    assert.equal('payments' in entryView, false);
+    assert.equal((await as('treasury')('GET', `/participants/${held}`)).status, 403, 'Treasury review alone reads no records');
 
     const released = await call('DELETE', `/participants/${held}/payment-hold`);
     assert.equal(released.json.payment_hold, null);
@@ -202,6 +200,6 @@ describe('Fit for Duty payments', { skip: skipWithoutDatabase }, () => {
     assert.deepEqual(projection.json.levels.map((l) => [l.code, l.allowance, l.participants, l.at_target]), [
       ['LV0', 0, 1, 160], ['LV1', 100, 2, 320], ['LV2', 150, 1, 160], ['LV3', 200, 0, 0],
     ]);
-    assert.equal((await as('entry')('GET', '/projection')).status, 403);
+    assert.equal((await as('treasury')('GET', '/projection')).status, 403);
   });
 });

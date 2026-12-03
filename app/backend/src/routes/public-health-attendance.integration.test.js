@@ -72,8 +72,8 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     const { default: router } = await import('./public-health.js');
     const { default: portalRouter } = await import('./fit-for-duty-portal.js');
     app = await startApp({ '/api/public-health': router, '/api/fit-for-duty-portal': portalRouter });
-    officer = await createAccount(pool, 'ffd-officer@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
-    staff = await createAccount(pool, 'ffd-staff@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'] });
+    officer = await createAccount(pool, 'ffd-officer@test', { role: 'public_health', capabilities: ['public_health_manage'] });
+    staff = await createAccount(pool, 'ffd-staff@test', { role: 'public_health', capabilities: ['public_health_edit'] });
     officerCall = as(officer);
     staffCall = as(staff);
     today = (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date::text AS d")).rows[0].d;
@@ -527,21 +527,22 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
     assert.ok(await lastAudit(pool, 'public_health.period.reopened', period.id));
   });
 
-  test('attendance staff take attendance but never see bank details, levels, pay or settings', async () => {
+  test('Edit staff take attendance and keep participants, but never change levels, pay runs or settings', async () => {
     const p = await addParticipant();
     const seen = await summaryOf(p.id, staffCall);
     assert.equal(seen.full_name, 'Test Participant');
     assert.ok(seen.card);
-    for (const key of ['bank_account', 'bank_bsb', 'bank_account_name', 'bank_account_enc', 'card_code']) assert.equal(key in seen, false, key);
-    assert.equal('bank_account' in (await staffCall('GET', `/participants/${p.id}`)).json, false);
+    assert.equal(seen.bank_account, '12345678', 'Edit enters bank details, so sees them');
+    for (const key of ['bank_account_enc', 'card_code']) assert.equal(key in seen, false, key);
 
     const session = await openSession((await addProgramme()).id);
     assert.equal((await scan(session.id, p.card)).status, 201);
 
-    assert.equal((await staffCall('POST', '/participants', { full_name: 'Not Mine' })).status, 403);
-    assert.equal((await staffCall('PATCH', `/participants/${p.id}`, { full_name: 'Changed' })).status, 403);
+    assert.equal((await staffCall('POST', '/participants', { full_name: 'Entered Here' })).status, 201);
+    assert.equal((await staffCall('PATCH', `/participants/${p.id}`, { full_name: 'Changed' })).status, 200);
     assert.equal((await staffCall('PATCH', `/participants/${p.id}/level`, { level: 'LV2', reason: 'x' })).status, 403);
-    assert.equal((await staffCall('GET', '/pay-periods')).status, 403);
+    assert.equal((await staffCall('GET', '/pay-periods')).status, 200, 'pay runs to read');
+    assert.equal((await staffCall('POST', '/pay-periods', { paid_date: today })).status, 403);
     assert.equal((await staffCall('GET', '/settings')).status, 403);
     assert.equal((await staffCall('PUT', '/tiers/LV1', { monthly_amount: 1 })).status, 403);
   });
@@ -566,7 +567,7 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
   });
 
   test('deleting the login of whoever took attendance keeps the records', async () => {
-    const temp = await createAccount(pool, 'ffd-temp@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
+    const temp = await createAccount(pool, 'ffd-temp@test', { role: 'public_health', capabilities: ['public_health_manage'] });
     const call = as(temp);
     const p = (await call('POST', '/participants', { full_name: 'Kept Record' })).json;
     const programme = (await call('POST', '/programmes', { name: 'Kept programme' })).json;
@@ -721,7 +722,8 @@ describe('fit for duty attendance', { skip: skipWithoutDatabase }, () => {
       assert.match(issued.json.temporary_password, /^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
       assert.ok(await lastAudit(pool, 'public_health.portal.issued', p.id));
       assert.equal((await summaryOf(p.id)).portal, 'temporary');
-      assert.equal('portal' in (await summaryOf(p.id, staffCall)), false, 'staff do not see sign-in details');
+      const viewer = await createAccount(pool, 'ffd-portal-viewer@test', { role: 'public_health', capabilities: ['public_health_view'] });
+      assert.equal('portal' in (await summaryOf(p.id, as(viewer))), false, 'View does not see sign-in details');
 
       assert.equal((await signIn(p.participant_code, 'not the password')).status, 401);
       const typed = issued.json.temporary_password.toLowerCase().replace(/-/g, '');

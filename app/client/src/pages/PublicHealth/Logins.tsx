@@ -11,8 +11,8 @@ type Tick = { key: string; label: string };
 type Issued = { login: PublicHealthLogin; temporary_password: string };
 
 /**
- * The programme's own logins, for whoever holds "Manage Fit for Duty logins".
- * The server lists only logins with Fit for Duty access and nothing else.
+ * The programme's own logins, for its Admin: View or Edit, one each. The
+ * server lists only logins with View or Edit and nothing else.
  */
 export function Logins() {
   const { addToast } = useToast();
@@ -34,7 +34,7 @@ export function Logins() {
   const saved = (login: PublicHealthLogin) => setLogins((prev) => (prev.some((l) => l.id === login.id)
     ? prev.map((l) => (l.id === login.id ? login : l))
     : [...prev, login].sort((a, b) => (a.display_name || a.email).localeCompare(b.display_name || b.email))));
-  const access = (login: PublicHealthLogin) => ticks.filter((t) => login.capabilities.includes(t.key)).map((t) => t.label).join(', ') || '—';
+  const access = (login: PublicHealthLogin) => ticks.filter((t) => login.capabilities.includes(t.key)).map((t) => t.label.split(':')[0]).join(', ') || '—';
   const name = (login: PublicHealthLogin) => login.display_name || login.email;
 
   const reset = async (login: PublicHealthLogin) => {
@@ -116,22 +116,21 @@ function LoginForm({ login, ticks, onSaved, onClose }: {
 }) {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
-  const [chosen, setChosen] = useState<string[]>(login?.capabilities ?? []);
+  // One level each; Edit includes View.
+  const [chosen, setChosen] = useState(login?.capabilities.includes('public_health_edit') ? 'public_health_edit' : login?.capabilities[0] ?? '');
   const [active, setActive] = useState(login ? login.status === 'active' : true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const toggle = (key: string, on: boolean) => setChosen((prev) => (on ? [...prev, key] : prev.filter((k) => k !== key)));
-
   const save = async () => {
     if (!login && (!displayName.trim() || !email.trim())) { setError('Enter their name and email.'); return; }
-    if (!chosen.length) { setError('Choose what they can do.'); return; }
+    if (!chosen) { setError('Choose what they can do.'); return; }
     setSaving(true);
     setError('');
     try {
       onSaved(login
-        ? await apiClient.patch<PublicHealthLogin>(`/public-health/logins/${login.id}`, { capabilities: chosen, status: active ? 'active' : 'inactive' })
-        : await apiClient.post<Issued>('/public-health/logins', { display_name: displayName.trim(), email: email.trim(), capabilities: chosen }));
+        ? await apiClient.patch<PublicHealthLogin>(`/public-health/logins/${login.id}`, { capabilities: [chosen], status: active ? 'active' : 'inactive' })
+        : await apiClient.post<Issued>('/public-health/logins', { display_name: displayName.trim(), email: email.trim(), capabilities: [chosen] }));
     } catch (err) {
       setError((err as Error)?.message || 'The login could not be saved.');
       setSaving(false);
@@ -151,7 +150,7 @@ function LoginForm({ login, ticks, onSaved, onClose }: {
           <legend className="text-sm font-semibold text-gray-700">Access</legend>
           {ticks.map((tick) => (
             <label key={tick.key} className="flex items-center gap-2 text-sm text-gray-700">
-              <input type="checkbox" checked={chosen.includes(tick.key)} onChange={(e) => toggle(tick.key, e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
+              <input type="radio" name="access" checked={chosen === tick.key} onChange={() => setChosen(tick.key)} className="h-4 w-4 border-gray-300" />
               {tick.label}
             </label>
           ))}

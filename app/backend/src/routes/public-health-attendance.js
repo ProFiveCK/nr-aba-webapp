@@ -278,7 +278,7 @@ router.delete('/sessions/:id', STAFF, [param('id').isUUID()], async (req, res) =
   await withTransaction(pool, async (client) => {
     const { rows: [session] } = await client.query(`${SESSION_SQL} WHERE s.id = $1 FOR UPDATE OF s`, [req.params.id]);
     if (!session) throw notFound('Session not found.');
-    if (session.planned && !isOfficer(req.user)) throw new ServiceError(403, 'Only an officer can delete a planned session.');
+    if (session.planned && !isOfficer(req.user)) throw new ServiceError(403, 'Only an Admin can delete a planned session.');
     if (session.attended) throw badRequest('Remove everyone from the register before deleting the session.');
     await client.query('DELETE FROM public_health_sessions WHERE id = $1', [session.id]);
     await recordAudit({

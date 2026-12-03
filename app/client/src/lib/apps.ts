@@ -39,10 +39,11 @@ export interface AppDef {
   label: string;
   shortLabel: string;
   icon: LucideIcon;
-  /** Capability that grants access. Held in any combination, so one person can
-   *  be an ABA preparer, a reviewer and a banking officer at once. `null` for
-   *  a page every signed-in account opens, Leave-only staff logins included. */
-  capability: string | null;
+  /** Capability that grants access, or any of several. Held in any combination,
+   *  so one person can be an ABA preparer, a reviewer and a banking officer at
+   *  once. `null` for a page every signed-in account opens, Leave-only staff
+   *  logins included. */
+  capability: string | string[] | null;
   description: string;
   color: string;
 }
@@ -104,7 +105,8 @@ export const APPS: AppDef[] = [
     label: 'Fit for Duty',
     shortLabel: 'Fit for Duty',
     icon: Activity,
-    capability: 'public_health_access',
+    // Any Fit for Duty level, or Treasury review of its payment batches.
+    capability: ['public_health_view', 'public_health_edit', 'public_health_manage', 'public_health_review'],
     description: 'Fit for Duty participants, programme attendance and allowance pay runs.',
     color: 'bg-teal-600',
   },
@@ -156,7 +158,7 @@ export const SYSTEM_PAGES: AppDef[] = [
 export function canAccessApp(user: User | null, app: AppDef): boolean {
   if (!user) return false;
   if (app.capability === null) return true;
-  return user.permissions?.[app.capability] === true;
+  return [app.capability].flat().some((key) => user.permissions?.[key] === true);
 }
 
 export function getAllowedApps(user: User | null): AppDef[] {

@@ -70,7 +70,7 @@ describe('batch routes', { skip: skipWithoutDatabase }, () => {
     const fallback = await submit(submitter, GOOD, { workflow: 'public_health' });
     assert.equal(fallback.status, 201);
     assert.equal(fallback.json.department_code, DEPT);
-    const officer = await createAccount(pool, 'ffd-no-dept@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
+    const officer = await createAccount(pool, 'ffd-no-dept@test', { role: 'public_health', capabilities: ['public_health_manage'] });
     const refused = await submit(officer, GOOD, { workflow: 'public_health' });
     assert.equal(refused.status, 400);
     assert.match(refused.json.message, /Fit for Duty department code in Settings/);

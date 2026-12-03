@@ -23,17 +23,15 @@ type Tab = 'participants' | 'dashboard' | 'monitoring' | 'programmes' | 'calenda
 
 /**
  * Fit for Duty — the allowance programme formerly labelled Wellness Program.
- * Only the name people see changed: the capability is still
- * `public_health_access` and the tables are still `public_health_*`, because
- * renaming those would be a migration with nothing to show for it.
+ * Only the name people see changed: the capabilities and tables are still
+ * `public_health_*`, because renaming those would be a migration with
+ * nothing to show for it.
  *
- * The officer (manage) runs everything. Attendance staff (assess) see
- * participants, programmes and progress, scan cards and keep session
- * registers, but not bank details, level changes, pay runs or settings.
- * Data entry (register) registers and updates participants. View only (view)
- * sees everything but settings and changes nothing. The logins administrator
- * (logins) keeps the programme's own logins.
- * Screening verifiers (verify) see participants and record their screening.
+ * Access is three levels, each including the one before. View sees every
+ * list and report but settings, changes nothing and sees no bank details.
+ * Edit also registers and updates participants, takes attendance and records
+ * screening. Admin (manage) runs everything, including the programme's own
+ * logins. Treasury reviewers see the Review tab.
  * Everyone with a tab also has Help, showing what their access covers.
  */
 export function PublicHealthApp() {

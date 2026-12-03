@@ -1,7 +1,7 @@
 /**
- * The Fit for Duty screening checklist against a real Postgres: officers keep
- * the items, only the verify tick records them, and each participant's
- * status, date and verifier come back on their record.
+ * The Fit for Duty screening checklist against a real Postgres: Admin keeps
+ * the items, Edit and Admin record them (View cannot), and each
+ * participant's status, date and verifier come back on their record.
  */
 import assert from 'node:assert/strict';
 import test, { after, before, beforeEach, describe } from 'node:test';
@@ -13,12 +13,12 @@ describe('public health screening checklist', { skip: skipWithoutDatabase }, () 
   let app;
   let officer;
   let verifier;
-  let attendance;
+  let viewer;
 
   const as = (account) => (method, path, body) => app.call(method, `/api/public-health${path}`, { token: account.token, body });
   let byOfficer;
   let byVerifier;
-  let byAttendance;
+  let byViewer;
   const today = async () => (await pool.query("SELECT (NOW() AT TIME ZONE 'Pacific/Nauru')::date AS d")).rows[0].d;
 
   async function reset() {
@@ -32,12 +32,12 @@ describe('public health screening checklist', { skip: skipWithoutDatabase }, () 
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
     app = await startApp({ '/api/public-health': router });
-    officer = await createAccount(pool, 'ph-screen-officer@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] });
-    verifier = await createAccount(pool, 'ph-screen-verifier@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_verify'] });
-    attendance = await createAccount(pool, 'ph-screen-staff@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'] });
+    officer = await createAccount(pool, 'ph-screen-officer@test', { role: 'public_health', capabilities: ['public_health_manage'] });
+    verifier = await createAccount(pool, 'ph-screen-verifier@test', { role: 'public_health', capabilities: ['public_health_edit'] });
+    viewer = await createAccount(pool, 'ph-screen-viewer@test', { role: 'public_health', capabilities: ['public_health_view'] });
     byOfficer = as(officer);
     byVerifier = as(verifier);
-    byAttendance = as(attendance);
+    byViewer = as(viewer);
   });
   after(async () => {
     await reset();
@@ -60,15 +60,14 @@ describe('public health screening checklist', { skip: skipWithoutDatabase }, () 
     assert.equal((await byOfficer('POST', '/screening-items', { name: 'Blood pressure check' })).status, 201, 'a retired name can be used again');
   });
 
-  test('only the verify tick records an item; each participant shows what is done and who verified it', async () => {
+  test('Edit records an item, View cannot; each participant shows what is done and who verified it', async () => {
     const bp = (await byOfficer('POST', '/screening-items', { name: 'Blood pressure' })).json;
     const eyes = (await byOfficer('POST', '/screening-items', { name: 'Eye test' })).json;
     const id = (await byOfficer('POST', '/participants', { full_name: 'Screened Person' })).json.id;
     const put = (call, item, body) => call('PUT', `/participants/${id}/screening/${item.id}`, body);
     const on = await today();
 
-    assert.equal((await put(byOfficer, bp, { status: 'completed', completed_on: on })).status, 403, 'managing is not verifying');
-    assert.equal((await put(byAttendance, bp, { status: 'completed', completed_on: on })).status, 403);
+    assert.equal((await put(byViewer, bp, { status: 'completed', completed_on: on })).status, 403);
     assert.equal((await put(byVerifier, bp, { status: 'completed' })).status, 422, 'a completed item needs its date');
     assert.equal((await put(byVerifier, bp, { status: 'completed', completed_on: '2999-01-01' })).status, 422);
     assert.equal((await put(byVerifier, bp, { status: 'completed', completed_on: '2026-02-31' })).status, 422, 'a day that does not exist');
@@ -79,7 +78,6 @@ describe('public health screening checklist', { skip: skipWithoutDatabase }, () 
     const [bpCheck, eyesCheck] = done.json.screening_checks;
     assert.deepEqual([bpCheck.name, bpCheck.status, bpCheck.completed_on, bpCheck.verified_by], ['Blood pressure', 'completed', on, 'ph-screen-verifier@test']);
     assert.deepEqual([eyesCheck.status, eyesCheck.verified_by], ['pending', null]);
-    assert.equal(done.json.bank_account, undefined, 'a verifier sees no bank details');
 
     const na = await put(byVerifier, eyes, { status: 'not_applicable' });
     assert.deepEqual([na.json.screening.complete, na.json.screening_checks[1].completed_on], [true, null]);
@@ -95,10 +93,10 @@ describe('public health screening checklist', { skip: skipWithoutDatabase }, () 
     assert.deepEqual((await byOfficer('GET', `/participants/${id}`)).json.screening, { total: 1, pending: 1, complete: false });
   });
 
-  test('a verifier reads participants but cannot change them or take attendance', async () => {
+  test('View reads participants but cannot change them or record screening', async () => {
     const id = (await byOfficer('POST', '/participants', { full_name: 'Read Only' })).json.id;
-    assert.equal((await byVerifier('GET', `/participants/${id}`)).status, 200);
-    assert.equal((await byVerifier('PATCH', `/participants/${id}`, { phone: '555 0000' })).status, 403);
-    assert.equal((await byVerifier('GET', '/programmes')).status, 403);
+    assert.equal((await byViewer('GET', `/participants/${id}`)).status, 200);
+    assert.equal((await byViewer('PATCH', `/participants/${id}`, { phone: '555 0000' })).status, 403);
+    assert.equal((await byViewer('GET', '/programmes')).status, 200);
   });
 });

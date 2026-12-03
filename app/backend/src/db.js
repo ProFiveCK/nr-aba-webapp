@@ -293,6 +293,48 @@ async function retireEvidenceGrant(client) {
 }
 
 /**
+ * Fit for Duty access became three levels on 2 December 2026: View, Edit and
+ * Admin. This moves each account across and records it: managing the
+ * programme or its logins becomes Admin; attendance, data entry and
+ * screening become Edit; view only, or opening the app with nothing more,
+ * becomes View. Treasury review is unchanged. Each account keeps one level.
+ * Nothing to do once no account holds an earlier tick.
+ */
+const RETIRED_FIT_FOR_DUTY_TICKS = ['public_health_access', 'public_health_assess', 'public_health_register', 'public_health_verify', 'public_health_logins'];
+const FIT_FOR_DUTY_LEVELS = [PERMISSIONS.PUBLIC_HEALTH_VIEW, PERMISSIONS.PUBLIC_HEALTH_EDIT, PERMISSIONS.PUBLIC_HEALTH_MANAGE];
+
+export async function mergeFitForDutyTicks(client) {
+  const { rows } = await client.query(
+    `SELECT reviewer_id, array_agg(capability ORDER BY capability) AS held FROM reviewer_capabilities
+      WHERE reviewer_id IN (SELECT reviewer_id FROM reviewer_capabilities WHERE capability = ANY($1::text[]))
+        AND capability = ANY($2::text[])
+      GROUP BY reviewer_id`,
+    [RETIRED_FIT_FOR_DUTY_TICKS, [...RETIRED_FIT_FOR_DUTY_TICKS, ...FIT_FOR_DUTY_LEVELS, PERMISSIONS.PUBLIC_HEALTH_REVIEW]]);
+  for (const { reviewer_id: reviewerId, held } of rows) {
+    const has = (...keys) => keys.some((key) => held.includes(key));
+    const level = has('public_health_manage', 'public_health_logins') ? PERMISSIONS.PUBLIC_HEALTH_MANAGE
+      : has('public_health_edit', 'public_health_assess', 'public_health_register', 'public_health_verify') ? PERMISSIONS.PUBLIC_HEALTH_EDIT
+      : has('public_health_view') || !has(PERMISSIONS.PUBLIC_HEALTH_REVIEW) ? PERMISSIONS.PUBLIC_HEALTH_VIEW
+      : null;
+    await client.query(
+      'DELETE FROM reviewer_capabilities WHERE reviewer_id = $1 AND capability = ANY($2::text[])',
+      [reviewerId, [...RETIRED_FIT_FOR_DUTY_TICKS, ...FIT_FOR_DUTY_LEVELS.filter((key) => key !== level)]]);
+    if (level) {
+      await client.query(
+        'INSERT INTO reviewer_capabilities (reviewer_id, capability) VALUES ($1, $2) ON CONFLICT (reviewer_id, capability) DO NOTHING',
+        [reviewerId, level]);
+    }
+    const after = held.filter((key) => !RETIRED_FIT_FOR_DUTY_TICKS.includes(key) && !FIT_FOR_DUTY_LEVELS.includes(key)).concat(level ? [level] : []).sort();
+    await client.query(
+      `INSERT INTO audit_log (action, entity_type, entity_id, before, after, metadata)
+       VALUES ('reviewer.capabilities.migrated', 'reviewer', $1, $2, $3, $4)`,
+      [reviewerId, JSON.stringify({ capabilities: held }), JSON.stringify({ capabilities: after }),
+        JSON.stringify({ reason: 'Fit for Duty access is now View, Edit or Admin.' })]);
+  }
+  if (rows.length) console.info(`[schema] moved ${rows.length} account(s) to Fit for Duty View, Edit or Admin`);
+}
+
+/**
  * Leave-only accounts hold Leave access only (LEAVE_ONLY_CAPABILITIES). Writes
  * refuse anything else; this removes what was ticked before that rule, records
  * each removal, and has nothing to do once none is left.
@@ -2022,6 +2064,7 @@ export async function initSchema() {
     await retireEvidenceGrant(client);
     await moveLeaveRightsToSettings(client);
     await fenceLeaveOnlyAccounts(client);
+    await mergeFitForDutyTicks(client);
 
     await client.query('COMMIT');
   } catch (error) {

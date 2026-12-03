@@ -38,9 +38,9 @@ describe('fit for duty calendar', { skip: skipWithoutDatabase }, () => {
     prepareRoutes();
     const { default: router } = await import('./public-health.js');
     app = await startApp({ '/api/public-health': router });
-    officerCall = as(await createAccount(pool, 'cal-officer@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_manage'] }));
-    staffCall = as(await createAccount(pool, 'cal-staff@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'] }));
-    viewerCall = as(await createAccount(pool, 'cal-viewer@test', { role: 'public_health', capabilities: ['public_health_access', 'public_health_view'] }));
+    officerCall = as(await createAccount(pool, 'cal-officer@test', { role: 'public_health', capabilities: ['public_health_manage'] }));
+    staffCall = as(await createAccount(pool, 'cal-staff@test', { role: 'public_health', capabilities: ['public_health_edit'] }));
+    viewerCall = as(await createAccount(pool, 'cal-viewer@test', { role: 'public_health', capabilities: ['public_health_view'] }));
     day = async (n) => (await pool.query(`SELECT ((NOW() AT TIME ZONE 'Pacific/Nauru')::date + $1::int)::text AS d`, [n])).rows[0].d;
   });
   after(async () => {

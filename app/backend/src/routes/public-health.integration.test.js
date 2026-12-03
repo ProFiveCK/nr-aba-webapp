@@ -57,7 +57,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     app = await startApp({ '/api/public-health': router, '/api': batchesRouter });
     manager = await createAccount(pool, 'ph-manager@test', {
       role: 'public_health',
-      capabilities: ['public_health_access', 'public_health_manage'],
+      capabilities: ['public_health_manage'],
     });
     const { rows: [department] } = await pool.query(
       "INSERT INTO department_profiles (department_code, division_code, name) VALUES ('98', '98', 'Fit for Duty test') ON CONFLICT (department_code, division_code) DO UPDATE SET name = EXCLUDED.name RETURNING id"
@@ -86,7 +86,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     const id = await addParticipant('Test Registration');
     const path = `/participants/${id}/registration`;
     const staff = await createAccount(pool, 'ph-delete-staff@test', {
-      role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
+      role: 'public_health', capabilities: ['public_health_edit'],
     });
     assert.equal((await app.call('DELETE', `/api/public-health${path}`, { token: staff.token })).status, 403);
     assert.equal((await call('DELETE', `/participants/${id}`)).status, 204);
@@ -124,7 +124,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   test('a registration is complete once its needed details are in, without a consent date', async () => {
     const id = await addParticipant('Checklist Participant');
     const staff = await createAccount(pool, 'ph-checklist-staff@test', {
-      role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
+      role: 'public_health', capabilities: ['public_health_edit'],
     });
     const missing = async (token = manager.token) =>
       (await app.call('GET', `/api/public-health/participants/${id}`, { token })).json.registration_missing;
@@ -260,10 +260,10 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_participants'), 2);
   });
 
-  test('Excel rejects non-manager writes and rolls back the file on a late validation error', async () => {
+  test('Excel rejects writes from View and rolls back the file on a late validation error', async () => {
     const attendance = await createAccount(pool, 'ph-import-attendance@test', {
       role: 'public_health',
-      capabilities: ['public_health_access', 'public_health_assess'],
+      capabilities: ['public_health_view'],
     });
     const participants = [excelRow(), excelRow({
       row: 4, full_name: 'Taylor Example', department_profile_id: '00000000-0000-4000-8000-000000000000',
@@ -321,7 +321,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
   test('bulk activation requires a manager and valid participant IDs', async () => {
     const attendance = await createAccount(pool, 'ph-bulk-attendance@test', {
       role: 'public_health',
-      capabilities: ['public_health_access', 'public_health_assess'],
+      capabilities: ['public_health_edit'],
     });
     const id = await addParticipant('Remains Inactive');
     assert.equal((await call('DELETE', '/participants/' + id)).status, 204);
@@ -413,7 +413,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     await completeRegistration(verified);
     await completeRegistration(already);
     const staff = await createAccount(pool, 'ph-level1-staff@test', {
-      role: 'public_health', capabilities: ['public_health_access', 'public_health_assess'],
+      role: 'public_health', capabilities: ['public_health_edit'],
     });
     const ids = [verified, unverified, already];
     assert.equal((await app.call('POST', '/api/public-health/participants/move-up', { token: staff.token, body: { participant_ids: ids } })).status, 403);
@@ -528,7 +528,7 @@ describe('public health multi-row writes', { skip: skipWithoutDatabase }, () => 
     }
     assert.equal(await count('SELECT count(*)::int AS n FROM public_health_pay_periods'), 3);
     const reviewer = await createAccount(pool, 'ph-pay-delete-reviewer@test', {
-      role: 'reviewer', capabilities: ['public_health_access', 'public_health_review'],
+      role: 'reviewer', capabilities: ['public_health_review'],
     });
     const forbidden = await app.call('POST', '/api/public-health/pay-periods/bulk-delete',
       { token: reviewer.token, body: { period_ids: [eligible.id] } });

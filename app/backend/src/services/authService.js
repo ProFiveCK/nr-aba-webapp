@@ -254,7 +254,6 @@ export function reviewerSummary(row, allowedBankPresets = DEFAULT_BANK_PRESETS, 
     }
     if (['reviewer', 'admin'].includes(row.role)) {
       permissions.notify_aba_submissions ??= row.notify_on_submission !== false;
-      permissions.notify_forex_tt_submissions ??= row.notify_on_submission !== false;
     }
     // Full administration is the Administrator role, nothing else, so the
     // account page (role-gated) and capability checks name the same people.

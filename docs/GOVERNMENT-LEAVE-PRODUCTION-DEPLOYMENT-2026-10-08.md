@@ -14,7 +14,7 @@ The policy publication and initial-setup adoption performed locally are **databa
 
 ## 1. Before the maintenance window
 
-- Merge the release PR, record the merged SHA, and arrange a brief no-write maintenance window with Treasury. Include other portal users because the database is shared with ABA, FOREX and Wellness.
+- Merge the release PR, record the merged SHA, and arrange a brief no-write maintenance window with Treasury. Include other portal users because the database is shared with ABA and Wellness.
 - Check the production checkout is on `main` and clean. Resolve server-only changes through a branch/PR before pulling. Do not reset them.
 - Retain the current `.env.prod`, JWT/SMTP/data encryption keys, network, database volume and existing file stores. Use the current production configuration, never the local-review runtime file.
 - Confirm a portal administrator/central HR account has `hr_access` and `hr_admin`. Ordinary employees need `hr_access` and `hr_leave_apply`; approval officers need their explicit approval capability and the correct scope.

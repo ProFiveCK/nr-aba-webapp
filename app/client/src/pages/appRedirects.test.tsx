@@ -3,7 +3,6 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { AbaWorkflow } from './AbaWorkflow';
 import { Admin } from './Admin';
-import { ForexTTApp } from './ForexTTApp';
 
 const auth = vi.hoisted(() => ({ user: null as unknown }));
 vi.mock('../contexts/useAuth', () => ({ useAuth: () => auth }));
@@ -27,7 +26,6 @@ function redirectFrom(url: string): string | null {
         <MemoryRouter initialEntries={[url]}>
             <Routes>
                 <Route path="aba/*" element={<AbaWorkflow />} />
-                <Route path="forex-tt/*" element={<ForexTTApp />} />
                 <Route path="admin/*" element={<Admin />} />
             </Routes>
         </MemoryRouter>,
@@ -35,14 +33,8 @@ function redirectFrom(url: string): string | null {
     return html.match(/<output>(.*?)<\/output>/)?.[1] ?? null;
 }
 
-const reviewerOnly = { role: 'user', permissions: { review_forex_tt: true } };
-const submitter = { role: 'user', permissions: { submit_forex_tt: true } };
-
 describe('app routers', () => {
     it.each([
-        { user: submitter, from: '/forex-tt', to: '/forex-tt/submit' },
-        { user: submitter, from: '/forex-tt/no/such/page', to: '/forex-tt/submit' },
-        { user: reviewerOnly, from: '/forex-tt/submit', to: '/forex-tt/review' },
         { user: { role: 'user' }, from: '/aba', to: '/aba/generator' },
         { user: { role: 'user' }, from: '/aba/reviewer', to: '/aba/generator' },
         { user: { role: 'reviewer' }, from: '/aba/no/such/page', to: '/aba/generator' },

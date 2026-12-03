@@ -83,7 +83,6 @@ async function backfillCapabilities(client) {
     // Active accounts could always submit, regardless of role.
     if (reviewer.account_type !== 'employee' && reviewer.status === 'active') {
       capabilities.add('submit_aba');
-      capabilities.add('submit_forex_tt');
     }
 
     // Explicit JSONB overrides win in both directions.
@@ -123,7 +122,7 @@ async function backfillCapabilities(client) {
  * - its ticked capabilities;
  * - the reviewers.permissions JSONB, where `true` granted and `false` denied
  *   any key, and which survived role changes (a reviewer approved through
- *   signup kept FOREX TT review after being made a `user` with every box
+ *   signup kept review access after being made a `user` with every box
  *   unticked);
  * - its role, which added review to reviewers, submit to every active account
  *   and everything to administrators, so unticking those did nothing.
@@ -178,8 +177,8 @@ async function retireHiddenPermissions(client) {
     // account gets back on reactivation exactly what it would have before).
     const roleImplied = new Set();
     if (staff) {
-      roleImplied.add(PERMISSIONS.SUBMIT_ABA).add(PERMISSIONS.SUBMIT_FOREX_TT);
-      if (['reviewer', 'admin'].includes(reviewer.role)) roleImplied.add(PERMISSIONS.REVIEW_ABA).add(PERMISSIONS.REVIEW_FOREX_TT);
+      roleImplied.add(PERMISSIONS.SUBMIT_ABA);
+      if (['reviewer', 'admin'].includes(reviewer.role)) roleImplied.add(PERMISSIONS.REVIEW_ABA);
       if (reviewer.role === 'admin') legacyAdminGrants.forEach((key) => roleImplied.add(key));
     }
     const effective = { ...stored };
@@ -332,6 +331,33 @@ export async function mergeFitForDutyTicks(client) {
         JSON.stringify({ reason: 'Fit for Duty access is now View, Edit or Admin.' })]);
   }
   if (rows.length) console.info(`[schema] moved ${rows.length} account(s) to Fit for Duty View, Edit or Admin`);
+}
+
+/**
+ * The FOREX TT app was removed on 3 December 2026. This drops its tables and
+ * their records, takes its ticks off every account, records each removal,
+ * and drops its notification preference. Nothing to do once all are gone.
+ */
+const RETIRED_FOREX_TT_KEYS = ['forex_tt_access', 'submit_forex_tt', 'review_forex_tt', 'notify_forex_tt_submissions'];
+
+async function retireForexTT(client) {
+  await client.query('DROP TABLE IF EXISTS forex_tt_attachments, forex_tt_reviews, forex_tt_requests');
+  const { rows } = await client.query(
+    `WITH removed AS (
+       DELETE FROM reviewer_capabilities WHERE capability = ANY($1::text[]) RETURNING reviewer_id, capability
+     ) SELECT reviewer_id, array_agg(capability ORDER BY capability) AS capabilities FROM removed GROUP BY reviewer_id`,
+    [RETIRED_FOREX_TT_KEYS]);
+  for (const { reviewer_id: reviewerId, capabilities } of rows) {
+    await client.query(
+      `INSERT INTO audit_log (action, entity_type, entity_id, metadata)
+       VALUES ('reviewer.capability.retired', 'reviewer', $1, $2)`,
+      [reviewerId, JSON.stringify({ capabilities, reason: 'The FOREX TT app was removed.' })]);
+  }
+  const { rowCount } = await client.query(
+    'UPDATE reviewers SET permissions = permissions - $1::text[] WHERE permissions ?| $1::text[]', [RETIRED_FOREX_TT_KEYS]);
+  if (rows.length || rowCount) {
+    console.info(`[schema] removed FOREX TT access from ${rows.length} account(s) and its preference from ${rowCount}`);
+  }
 }
 
 /**
@@ -1028,66 +1054,6 @@ export async function initSchema() {
          )
       ON CONFLICT (department_code, division_code) DO NOTHING
     `);
-
-    // FOREX Telegraphic Transfer module
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS forex_tt_requests (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        request_id TEXT NOT NULL UNIQUE,
-        root_request_id UUID NOT NULL DEFAULT gen_random_uuid(),
-        submitted_by UUID REFERENCES reviewers(id),
-        department_code TEXT,
-        division_code TEXT NOT NULL DEFAULT '00',
-        status TEXT NOT NULL DEFAULT 'draft'
-          CHECK (status IN ('draft','submitted','claimed','processing','needs_changes','approved','cancelled')),
-        version INTEGER NOT NULL DEFAULT 1,
-        form_data JSONB NOT NULL DEFAULT '{}'::jsonb,
-        bank_confirmation TEXT,
-        claimed_by UUID REFERENCES reviewers(id),
-        claimed_at TIMESTAMPTZ,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW(),
-        deleted_at TIMESTAMPTZ
-      );
-    `);
-    // Existing installations may predate the bank confirmation field.
-    await client.query('ALTER TABLE forex_tt_requests ADD COLUMN IF NOT EXISTS bank_confirmation TEXT');
-    await client.query('CREATE INDEX IF NOT EXISTS idx_forex_tt_requests_root ON forex_tt_requests(root_request_id)');
-    await client.query('CREATE INDEX IF NOT EXISTS idx_forex_tt_requests_submitted_by ON forex_tt_requests(submitted_by)');
-    await client.query('CREATE INDEX IF NOT EXISTS idx_forex_tt_requests_status ON forex_tt_requests(status, updated_at DESC)');
-    // Ensure existing tables get the default and any orphaned rows are backfilled.
-    await client.query('ALTER TABLE forex_tt_requests ALTER COLUMN root_request_id SET DEFAULT gen_random_uuid()');
-    await client.query('UPDATE forex_tt_requests SET root_request_id = id WHERE root_request_id IS NULL');
-
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS forex_tt_reviews (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        request_id UUID NOT NULL REFERENCES forex_tt_requests(id) ON DELETE CASCADE,
-        reviewer TEXT NOT NULL,
-        actor_id UUID REFERENCES reviewers(id),
-        status TEXT NOT NULL,
-        comments TEXT,
-        metadata JSONB DEFAULT '{}'::jsonb,
-        created_at TIMESTAMPTZ DEFAULT NOW()
-      );
-    `);
-    await client.query('CREATE INDEX IF NOT EXISTS idx_forex_tt_reviews_request_id ON forex_tt_reviews(request_id)');
-
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS forex_tt_attachments (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        request_id UUID NOT NULL REFERENCES forex_tt_requests(id) ON DELETE CASCADE,
-        category TEXT NOT NULL,
-        file_name TEXT NOT NULL,
-        file_data BYTEA NOT NULL,
-        checksum TEXT NOT NULL,
-        superseded_at TIMESTAMPTZ,
-        uploaded_by UUID REFERENCES reviewers(id),
-        created_at TIMESTAMPTZ DEFAULT NOW()
-      );
-    `);
-    await client.query('CREATE INDEX IF NOT EXISTS idx_forex_tt_attachments_request_id ON forex_tt_attachments(request_id)');
-    await client.query('CREATE INDEX IF NOT EXISTS idx_forex_tt_attachments_category ON forex_tt_attachments(request_id, category) WHERE superseded_at IS NULL');
 
     // Public Health Allowance module
     await client.query(`
@@ -1948,8 +1914,8 @@ export async function initSchema() {
     // invitation that justified official travel, the certificate that made
     // sick leave certified sick leave.
     //
-    // Stored as bytes in the database rather than on disk, like the FOREX
-    // attachments, so a backup of the database is a complete record and a
+    // Stored as bytes in the database rather than on disk, so a backup of
+    // the database is a complete record and a
     // restored deployment is not left with rows pointing at files that are no
     // longer there. ON DELETE CASCADE because a document has no meaning once
     // the application it supports is gone.
@@ -2079,6 +2045,7 @@ export async function initSchema() {
     await moveLeaveRightsToSettings(client);
     await fenceLeaveOnlyAccounts(client);
     await mergeFitForDutyTicks(client);
+    await retireForexTT(client);
 
     await client.query('COMMIT');
   } catch (error) {

@@ -170,7 +170,7 @@ Testing in the running app found three more issues, which are also fixed:
 
 - **Account deletion.** Deleting the login of an officer who had added participants failed. The records now stay and only the link to the login is cleared, as elsewhere in the portal.
 - **Dates of level changes.** These showed the UTC day. A change made in the Nauru morning showed the previous day.
-- **Redirect loop.** Opening a Fit for Duty page you cannot use (for example, the specialist opening Pay runs) looped. The ABA, FOREX TT and Admin apps have the same redirect pattern and are left for a separate fix.
+- **Redirect loop.** Opening a Fit for Duty page you cannot use (for example, the specialist opening Pay runs) looped. The ABA and Admin apps have the same redirect pattern and are left for a separate fix.
 
 **Later, once the specialist confirms (phase 2):**
 

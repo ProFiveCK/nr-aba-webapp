@@ -128,7 +128,7 @@ describe('sign-up confirmation and account removal', { skip: skipWithoutDatabase
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 400]);
     const { rows: [account] } = await pool.query('SELECT id FROM reviewers WHERE email = $1', [email]);
     const { rows } = await pool.query('SELECT capability FROM reviewer_capabilities WHERE reviewer_id = $1', [account.id]);
-    assert.ok(rows.some((row) => row.capability === 'review_forex_tt'), 'the access was saved with the account');
+    assert.ok(rows.some((row) => row.capability === 'review_aba'), 'the access was saved with the account');
   });
 
   test('requests made before confirmation existed stay visible to administrators', async () => {

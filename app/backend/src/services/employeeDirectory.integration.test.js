@@ -157,7 +157,7 @@ describe('employee directory and enterprise approval foundation', { skip: skipWi
     assert.equal(refreshed.body.reviewer.permissions.submit_aba, undefined);
     const patched = await call(refreshed.body.token, '/api/auth/me', { display_name: 'Updated Name' }, 'PATCH');
     assert.equal(patched.status, 200);
-    assert.equal(patched.body.reviewer.permissions.submit_forex_tt, undefined);
+    assert.equal(patched.body.reviewer.permissions.review_aba, undefined);
     login = (await pool.query('SELECT * FROM reviewers WHERE id = $1', [login.id])).rows[0];
     assert.equal(auth.reviewerSummary({ ...login, permissions: { submit_aba: true } }, [], ['hr_access']).permissions.submit_aba, undefined);
     assert.equal(auth.reviewerSummary(actor).permissions.submit_aba, undefined, 'a staff account holds only what is ticked');

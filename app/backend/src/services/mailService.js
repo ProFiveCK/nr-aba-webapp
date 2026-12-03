@@ -1,7 +1,7 @@
 /**
  * Mail for the ABA, signup and account flows, moved out of server.js unchanged.
  *
- * Shared by the FOREX TT and HR notifications as well, so all mail follows
+ * Shared by the HR notifications as well, so all mail follows
  * the SMTP settings and testing-mode switch saved in Admin.
  */
 import crypto from 'crypto';

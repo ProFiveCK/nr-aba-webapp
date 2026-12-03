@@ -40,7 +40,6 @@ enableAsyncErrors();
 installProcessGuards();
 
 const [
-  { default: forexTTRouter },
   { default: healthRouter },
   { default: publicHealthRouter },
   { default: fitForDutyPortalRouter },
@@ -53,7 +52,6 @@ const [
   { default: syncRouter },
   { default: policiesRouter },
 ] = await Promise.all([
-  import('./routes/forexTT.js'),
   import('./routes/health.js'),
   import('./routes/public-health.js'),
   import('./routes/fit-for-duty-portal.js'),
@@ -153,7 +151,6 @@ app.get('/health', async (_req, res) => {
   }
 });
 
-app.use('/api/forex-tt', forexTTRouter);
 app.use('/api/public-health', publicHealthRouter);
 app.use('/api/fit-for-duty-portal', fitForDutyPortalRouter);
 app.use('/api/hr', hrRouter);

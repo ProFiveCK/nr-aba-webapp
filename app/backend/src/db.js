@@ -1639,6 +1639,20 @@ export async function initSchema() {
     await client.query('ALTER TABLE hr_employees DROP CONSTRAINT IF EXISTS hr_employees_ineligible_reason_check');
     await client.query("ALTER TABLE hr_employees ADD CONSTRAINT hr_employees_ineligible_reason_check CHECK (ineligible_reason IN ('temporary','intern','study_leave'))");
 
+    // A scanned signature per staff member, stamped onto approved leave forms
+    // (applicant and Section Head lines). Kept out of hr_employees so the
+    // image bytes never ride along with ordinary staff queries.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS hr_employee_signatures (
+        employee_id UUID PRIMARY KEY REFERENCES hr_employees(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL CHECK (content_type IN ('image/png','image/jpeg')),
+        image_data BYTEA NOT NULL,
+        sha256 TEXT NOT NULL,
+        uploaded_by UUID REFERENCES reviewers(id) ON DELETE SET NULL,
+        uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
     // Departments and divisions a leave administrator manages; staff records
     // store the chosen names as text. Seeded once from what staff already use.
     await client.query(`

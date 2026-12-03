@@ -5,6 +5,7 @@ export type ManagedEmployee = {
     external_ids?: { external_id: string }[]; employment_category?: string | null; is_intern?: boolean; is_teacher?: boolean; counts_for_service?: boolean | null;
     position_title?: string | null; email?: string | null; manager_id?: string | null; manager_name?: string | null; join_date?: string | null;
     account_name?: string | null; account_email?: string | null; account_type?: string; account_status?: string;
+    signature_uploaded_at?: string | null;
 };
 export type ServicePeriod = { correction_hash?: string; id: string; start_date: string; end_date: string | null; employment_category: string; is_teacher: boolean; is_intern: boolean; counts_for_service: boolean | null; work_pattern_id: string | null; appointment_reference: string | null; reason: string };
 export type EmployeeProfile = { employee: ManagedEmployee; external_ids: { id: string; external_id: string; verified_at: string; reason: string }[]; service_periods: ServicePeriod[]; account_links: { id: string; reviewer_id: string | null; recorded_at: string; reason: string }[] };

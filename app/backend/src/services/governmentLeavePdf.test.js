@@ -97,3 +97,15 @@ test('an amendment prints as the approved leave it changed, with the change note
  const text=(await generatedPdfText(await generateGovernmentLeavePdf(grant,{firstPageOnly:true,details:{amendment:{action:'shorten_grant',original}}}))).replace(/\n/g,' ');
  assert.match(text,/Returned to work early/);assert.match(text,/Amendment: approved leave ref 0a1b2c3d/);assert.doesNotMatch(text,/Other approved leave type|not listed on this form/);
 });
+
+test('the Section Head line is the approved division stage, not the final approver',()=>{
+ const data=fixture('certificate');
+ data.stages=[{level:'division',binding:{approver_name:'Division Head',approver_employee_id:'division-head'},decision:{decision:'approved',decided_at:'2026-10-08T02:00:00Z'}},
+  {level:'chief_secretary',binding:{approver_name:'Chief Secretary'},decision:{decision:'approved',decided_at:'2026-10-08T03:00:00Z'}}];
+ const signature={content_type:'image/png',image_data:Buffer.from('x')};
+ const form=governmentApprovalFormSnapshot(data,{applicant_signature:signature,section_head_signature:signature});
+ assert.equal(form.section_head_name,'Division Head');assert.equal(form.section_head_approved_at,'2026-10-08T02:00:00Z');assert.equal(form.approved_by_name,'Chief Secretary');
+ assert.equal(form.applicant_signature,signature);assert.equal(form.section_head_signature,signature);
+ const noDivision=governmentApprovalFormSnapshot({...data,stages:data.stages.slice(1)});
+ assert.equal(noDivision.section_head_name,null);assert.equal(noDivision.applicant_signature,null);
+});

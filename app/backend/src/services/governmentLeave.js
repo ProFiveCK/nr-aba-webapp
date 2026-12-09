@@ -229,7 +229,7 @@ export async function certifyOpening(pool,{client:existingClient=null,user,actor
 }
 export async function postMovement(client,{entitlementId,kind,amount,effectiveDate,eventKey,sourceReference,actor,reason,reversesId=null,excludeCaseRequestId=null,forecastReservationId=null}){
  const value=units(amount);const {rows:[account]}=await client.query('SELECT *,to_char(as_of,\'YYYY-MM-DD\') AS as_of,to_char(period_end,\'YYYY-MM-DD\') AS period_end FROM hr_gov_entitlements WHERE id=$1 FOR UPDATE',[entitlementId]);if(!account)fail('Entitlement not found.',404);
- if(effectiveDate<account.as_of||effectiveDate>account.period_end)fail('The date must be inside the leave year and on or after the opening balance date.');
+ if(effectiveDate<account.as_of||effectiveDate>account.period_end)fail(`Choose a date from ${account.as_of.split('-').reverse().join('/')} to ${account.period_end.split('-').reverse().join('/')}.`);
  const payload={entitlement_id:entitlementId,kind,amount:decimal(value),effective_date:effectiveDate,source_reference:sourceReference,reverses_id:reversesId};
  const {rows:[existing]}=await client.query('SELECT *,to_char(effective_date,\'YYYY-MM-DD\') AS effective_date FROM hr_gov_ledger WHERE event_key=$1',[eventKey]);
  if(existing){if(fingerprint(Object.fromEntries(Object.keys(payload).map(k=>[k,existing[k]])))!==fingerprint(payload))fail('The event key was already used for a different posting.');return existing;}

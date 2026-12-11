@@ -137,6 +137,32 @@ describe('government common leave workflow and reviewed jobs',{skip:skipWithoutD
   const delegated=await call(`/requests/${r.id}/stages/${stage.id}/rebind`,{substitute_employee_id:officers.department.employee.id,reason},hr);
   assert.equal(delegated.status,400);assert.match(delegated.body.message,/authority reference/);
  });
+ test('a delegation moves waiting applications to the delegate between its dates and back when removed',async()=>{
+  const directory=await import('../services/employeeDirectory.js');
+  const waiting=await submit(application('recreation','2026-11-04'));
+  const delegateAccount=await account({hr_access:true});
+  const delegate=(await pool.query("INSERT INTO hr_employees(display_name,reviewer_id,department_id,division_id) VALUES('Synthetic delegate',$1,$2,$3) RETURNING *",[delegateAccount.id,department.id,division.id])).rows[0];
+  const assignment=(await pool.query("SELECT id FROM hr_approval_assignments WHERE level='division'")).rows[0];
+  const tomorrow=new Date(Date.parse(`${w.today()}T00:00:00Z`)+86400000).toISOString().slice(0,10);
+  const approverOf=async id=>(await w.requestView(pool,user(hr),id)).stages.map(s=>s.binding.approver_employee_id);
+  // A delegation that starts tomorrow changes nothing today.
+  const later=await directory.delegateApprovalAssignment(pool,{assignmentId:assignment.id,delegation:{delegate_employee_id:delegate.id,start_date:tomorrow,end_date:tomorrow},actor:hr,reason});
+  assert.equal((await approverOf(waiting.id))[0],officers.division.employee.id);
+  await assert.rejects(directory.delegateApprovalAssignment(pool,{assignmentId:assignment.id,delegation:{delegate_employee_id:delegate.id,start_date:w.today(),end_date:tomorrow},actor:hr,reason}),/already delegated/);
+  await directory.cancelApprovalDelegation(pool,{delegationId:later.id,actor:hr});
+  const now=await directory.delegateApprovalAssignment(pool,{assignmentId:assignment.id,delegation:{delegate_employee_id:delegate.id,start_date:w.today(),end_date:tomorrow},actor:hr,reason});
+  const [first,second]=await approverOf(waiting.id);
+  assert.equal(first,delegate.id);assert.equal(second,officers.department.employee.id,'other offices stay as they are');
+  assert.deepEqual((await call('/requests?mode=queue&assigned=true',null,delegateAccount)).body.requests.map(x=>x.id),[waiting.id]);
+  assert.ok((await notificationQueue(waiting.id)).some(n=>n.recipient_id===delegateAccount.id),'the delegate is emailed');
+  const submittedDuring=await submit(application('recreation','2026-11-05'));
+  assert.equal((await approverOf(submittedDuring.id))[0],delegate.id);
+  await decide(waiting.id,{},delegateAccount);
+  assert.equal((await w.getRequest(pool,waiting.id)).stage_index,1);
+  await directory.cancelApprovalDelegation(pool,{delegationId:now.id,actor:hr});
+  assert.equal((await approverOf(submittedDuring.id))[0],officers.division.employee.id,'removing it returns waiting applications');
+  assert.equal((await w.requestView(pool,user(hr),waiting.id)).stages[0].binding.approver_employee_id,delegate.id,'a decided step keeps who decided it');
+ });
  test('submission queues only the current assigned approver and SMTP acceptance is recorded once',async()=>{
   const data=application(),r=await submit(data);await submit(data);
   const queued=await notificationQueue(r.id);assert.equal(queued.length,1);

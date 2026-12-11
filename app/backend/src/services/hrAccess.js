@@ -28,11 +28,12 @@ export const isCentralHr = (user) => user?.permissions?.[PERMISSIONS.HR_ADMIN] =
 /**
  * True for an account whose active employee record holds an approval office
  * nominated in Leave settings (not yet ended), or is bound to a step of a
- * pending application (a substitute, for example). `reviewer` is SQL for the
+ * pending application (a substitute, for example), or is delegated one. `reviewer` is SQL for the
  * account id.
  */
 export const approverHolderSql = (reviewer) => `EXISTS (SELECT 1 FROM hr_employees me WHERE me.reviewer_id=${reviewer} AND me.status='active' AND (
   EXISTS (SELECT 1 FROM hr_approval_assignments a WHERE a.approver_employee_id=me.id AND (a.effective_to IS NULL OR a.effective_to>=${TODAY}))
+  OR EXISTS (SELECT 1 FROM hr_approval_delegations d WHERE d.delegate_employee_id=me.id AND d.cancelled_at IS NULL AND d.end_date>=${TODAY})
   OR EXISTS (SELECT 1 FROM hr_gov_consent_offices o LEFT JOIN hr_gov_consent_withdrawals w ON w.office_id=o.id
     WHERE o.approver_employee_id=me.id AND (COALESCE(w.effective_to,o.effective_to) IS NULL OR COALESCE(w.effective_to,o.effective_to)>=${TODAY}))
   OR EXISTS (SELECT 1 FROM hr_gov_stage_bindings b JOIN hr_gov_request_stages st ON st.id=b.stage_id JOIN hr_gov_requests r ON r.id=st.request_id

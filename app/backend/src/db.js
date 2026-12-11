@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { readFileSync } from 'node:fs';
-import {initOrganisationHierarchySchema,initParentApproverSchema} from './services/organisationHierarchy.js';
+import {initOrganisationHierarchySchema,initParentApproverSchema,initApproverDelegationSchema} from './services/organisationHierarchy.js';
 import { initGovernmentLeaveSchema } from './services/governmentLeaveSchema.js';
 import { initPolicySchema, addMissingPolicyHeadingIds } from './services/policySchema.js';
 import dotenv from 'dotenv';
@@ -2030,6 +2030,7 @@ export async function initSchema() {
     await client.query('CREATE INDEX IF NOT EXISTS idx_login_attempts_attempted_at ON login_attempts(attempted_at)');
 
     await initParentApproverSchema(client);
+    await initApproverDelegationSchema(client);
     await initGovernmentLeaveSchema(client);
     await initPolicySchema(client);
     await addMissingPolicyHeadingIds(client);

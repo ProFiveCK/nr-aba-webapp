@@ -303,6 +303,62 @@ export async function closeApprovalAssignment(pool, { assignmentId, endDate, act
   });
 }
 
+const nauruToday = () => new Date(Date.now() + 12 * 3600000).toISOString().slice(0, 10);
+// Applications move to the delegate when a delegation starts and back when it ends.
+async function syncDelegations(client, actor) {
+  const { syncDelegatedStages } = await import('./governmentLeaveWorkflow.js');
+  return syncDelegatedStages(client, actor);
+}
+
+export async function delegateApprovalAssignment(pool, { assignmentId, delegation, actor, reason }) {
+  const verifiedReason = requireReason(reason);
+  const { delegate_employee_id: delegateId, start_date: start, end_date: end } = delegation;
+  if (end < start) throw badRequest('The end date must be on or after the start date.');
+  if (end < nauruToday()) throw badRequest('The end date has already passed.');
+  return withTransaction(pool, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('hr-approval-assignments'))");
+    const { rows: [assignment] } = await client.query('SELECT * FROM hr_approval_assignments WHERE id = $1 FOR UPDATE', [assignmentId]);
+    if (!assignment) throw notFound('Approval assignment not found.');
+    if (start < assignment.effective_from || (assignment.effective_to && end > assignment.effective_to)) {
+      throw badRequest(`Choose dates within the appointment: ${assignment.effective_from.split('-').reverse().join('/')} to ${assignment.effective_to ? assignment.effective_to.split('-').reverse().join('/') : 'open'}.`);
+    }
+    if (delegateId === assignment.approver_employee_id) throw badRequest('Choose someone other than the officeholder.');
+    const delegate = await lockEmployee(client, delegateId);
+    if (delegate.status !== 'active' || !delegate.reviewer_id) throw badRequest('Choose an active employee with a verified login link.');
+    const { rowCount } = await client.query(`SELECT 1 FROM hr_approval_delegations WHERE assignment_id = $1 AND cancelled_at IS NULL
+      AND daterange(start_date, end_date, '[]') && daterange($2::date, $3::date, '[]')`, [assignmentId, start, end]);
+    if (rowCount) throw new ServiceError(409, 'This appointment is already delegated for some of those dates.');
+    const { rows: [created] } = await client.query(`INSERT INTO hr_approval_delegations (assignment_id, delegate_employee_id, start_date, end_date, reason, recorded_by)
+      VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [assignmentId, delegate.id, start, end, verifiedReason, actor.id]);
+    await recordAudit({ client, actor, action: 'hr.approver.delegated', entityType: 'hr_approval_delegation', entityId: created.id, after: created });
+    await syncDelegations(client, actor);
+    return created;
+  });
+}
+
+export async function cancelApprovalDelegation(pool, { delegationId, actor }) {
+  return withTransaction(pool, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('hr-approval-assignments'))");
+    const { rows: [before] } = await client.query('SELECT * FROM hr_approval_delegations WHERE id = $1 FOR UPDATE', [delegationId]);
+    if (!before || before.cancelled_at) throw notFound('Delegation not found.');
+    if (before.end_date < nauruToday()) throw badRequest('This delegation has already ended.');
+    const { rows: [after] } = await client.query('UPDATE hr_approval_delegations SET cancelled_at = NOW(), cancelled_by = $2 WHERE id = $1 RETURNING *', [delegationId, actor.id]);
+    await recordAudit({ client, actor, action: 'hr.approver.delegation.cancelled', entityType: 'hr_approval_delegation', entityId: delegationId, before, after });
+    await syncDelegations(client, actor);
+    return after;
+  });
+}
+
+// Delegations start and end at midnight; the hourly pass moves applications across.
+export function startDelegationSync(pool) {
+  const run = () => withTransaction(pool, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('hr-approval-assignments'))");
+    await syncDelegations(client, null);
+  }).catch((error) => console.error('[approver-delegations] Sync failed', error));
+  void run();
+  return setInterval(run, 60 * 60 * 1000).unref();
+}
+
 // A preview for configuration review. It cannot approve a leave application.
 // Missing nominations, inactive accounts and self-approval all block
 // readiness; delegation and the staged request state machine are the next build.

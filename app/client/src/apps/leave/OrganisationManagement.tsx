@@ -10,7 +10,7 @@ import { ActionDialog, DirectoryPicker, Field, inputClass } from './ManagementFi
 import { value } from './managementForm';
 import { APPROVER_LABELS } from './managementTypes';
 import { appointmentTiming, organisationQuery, divisionPath, orderedDivisions } from './organisationBrowse';
-import type { ApprovalAssignment, WorkPattern } from './managementTypes';
+import type { ApprovalAssignment, ApprovalDelegation, WorkPattern } from './managementTypes';
 import type { OrgDepartment } from './types';
 
 type Section = 'departments' | 'routes' | 'approvers' | 'statutory';
@@ -40,6 +40,7 @@ function LeaveApprovers({ departments, initialDepartment }: { departments: OrgDe
     const [search, setSearch] = useState(''), [appliedSearch, setAppliedSearch] = useState('');
     const [department, setDepartment] = useState(initialDepartment), [level, setLevel] = useState(''), [timing, setTiming] = useState('');
     const [adding, setAdding] = useState(false), [closing, setClosing] = useState<ApprovalAssignment | null>(null);
+    const [delegating, setDelegating] = useState<ApprovalAssignment | null>(null), [removing, setRemoving] = useState<ApprovalDelegation | null>(null);
     useEffect(() => {
         let live = true;
         const query = organisationQuery(page, { search: appliedSearch, department_id: department, level, timing });
@@ -61,13 +62,26 @@ function LeaveApprovers({ departments, initialDepartment }: { departments: OrgDe
             <ul className="divide-y divide-gray-200">{list.assignments.map((assignment) => {
                 const ready = assignment.employee_status === 'active' && assignment.account_status === 'active' && Boolean(assignment.reviewer_id);
                 const appointmentState = appointmentTiming(assignment.effective_from, assignment.effective_to, today);
-                return <li key={assignment.id} className="py-3"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0 flex-1 basis-64"><p className="break-words text-sm font-semibold">{APPROVER_LABELS[assignment.level]} · {assignment.approver_name}</p><p className="mt-1 text-sm text-gray-600">{assignment.department_name || 'Government-wide'}{assignment.division_name ? ` / ${assignment.division_name}` : ''}</p><p className="mt-1 text-xs text-gray-500">{formatDate(assignment.effective_from)} → {assignment.effective_to ? formatDate(assignment.effective_to) : 'Open'} · {appointmentState === 'current' ? 'Effective now' : appointmentState === 'upcoming' ? 'Upcoming' : 'Ended'}</p><p className={`mt-1 text-xs ${ready ? 'text-green-800' : 'text-amber-800'}`}>{ready ? 'Ready: active employee with a verified login' : !assignment.reviewer_id ? 'Needs verified login' : 'Employee or account inactive'}</p><details className="mt-2 text-xs text-gray-500"><summary className="cursor-pointer">Appointment authority</summary><p className="mt-1 break-words">{assignment.reason}</p></details></div>{appointmentState !== 'ended' && <Button variant="secondary" onClick={() => setClosing(assignment)}>Close appointment</Button>}</div></li>;
+                return <li key={assignment.id} className="py-3"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0 flex-1 basis-64"><p className="break-words text-sm font-semibold">{APPROVER_LABELS[assignment.level]} · {assignment.approver_name}</p><p className="mt-1 text-sm text-gray-600">{assignment.department_name || 'Government-wide'}{assignment.division_name ? ` / ${assignment.division_name}` : ''}</p><p className="mt-1 text-xs text-gray-500">{formatDate(assignment.effective_from)} → {assignment.effective_to ? formatDate(assignment.effective_to) : 'Open'} · {appointmentState === 'current' ? 'Effective now' : appointmentState === 'upcoming' ? 'Upcoming' : 'Ended'}</p><p className={`mt-1 text-xs ${ready ? 'text-green-800' : 'text-amber-800'}`}>{ready ? 'Ready: active employee with a verified login' : !assignment.reviewer_id ? 'Needs verified login' : 'Employee or account inactive'}</p>{assignment.delegations?.map((delegation) => <p key={delegation.id} className="mt-1 flex flex-wrap items-center gap-2 text-sm text-gray-700">Delegated to {delegation.delegate_name} · {formatDate(delegation.start_date)} → {formatDate(delegation.end_date)}<button type="button" className="text-xs font-medium text-brand underline" onClick={() => setRemoving(delegation)}>Remove</button></p>)}<details className="mt-2 text-xs text-gray-500"><summary className="cursor-pointer">Appointment authority</summary><p className="mt-1 break-words">{assignment.reason}</p></details></div>{appointmentState !== 'ended' && <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setDelegating(assignment)}>Delegate</Button><Button variant="secondary" onClick={() => setClosing(assignment)}>Close appointment</Button></div>}</div></li>;
             })}</ul>
             <Pager page={page} pageCount={Math.ceil(list.total / list.page_size)} total={list.total} pageSize={list.page_size} setPage={(next) => { setLoading(true); setPage(next); }} />
         </>}</div>
         {adding && <OfficeholderDialog departments={departments} initialDepartment={department} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); setPage(0); reload(); }} />}
+        {delegating && <DelegationDialog assignment={delegating} today={today} onClose={() => setDelegating(null)} onSaved={() => { setDelegating(null); reload(); }} />}
+        {removing && <ActionDialog title="Remove delegation" description={`${removing.delegate_name} · ${formatDate(removing.start_date)} → ${formatDate(removing.end_date)}`} saveLabel="Remove" automaticReason="Removed the delegation." onClose={() => setRemoving(null)} onSave={async () => { await apiClient.post(`/hr/directory/approval-delegations/${removing.id}/cancel`, {}); setRemoving(null); reload(); }}><p className="text-sm text-gray-600">Waiting applications go back to the officeholder.</p></ActionDialog>}
         {closing && <ActionDialog title="Close officeholder appointment" description={`${APPROVER_LABELS[closing.level]} · ${closing.approver_name}`} onClose={() => setClosing(null)} onSave={async (data) => { await apiClient.post(`/hr/directory/approval-assignments/${closing.id}/close`, { end_date: value(data, 'end_date'), reason: value(data, 'reason') }); setClosing(null); reload(); }}><p className="text-sm text-gray-600">Preserve the appointment record. A replacement can start on the following day; overlapping primary officeholders are blocked.</p><Field label="Final officeholder day"><AustralianDateInput name="end_date" className={inputClass} min={closing.effective_from} max={closing.effective_to || undefined} defaultValue={closing.effective_to || ''} required /></Field></ActionDialog>}
     </section>;
+}
+
+function DelegationDialog({ assignment, today, onClose, onSaved }: { assignment: ApprovalAssignment; today: string; onClose: () => void; onSaved: () => void }) {
+    const earliest = assignment.effective_from > today ? assignment.effective_from : today, latest = assignment.effective_to || undefined;
+    return <ActionDialog title="Delegate approvals" description={`${APPROVER_LABELS[assignment.level]} · ${assignment.approver_name}`} automaticReason="Delegated the appointment for the chosen dates." onClose={onClose} onSave={async (data) => {
+        const delegate = value(data, 'delegate_employee_id'); if (!delegate) throw new Error('Choose who approves while they are away.');
+        await apiClient.post(`/hr/directory/approval-assignments/${assignment.id}/delegations`, { delegate_employee_id: delegate, start_date: value(data, 'start_date'), end_date: value(data, 'end_date'), reason: value(data, 'reason') }); onSaved();
+    }}><DirectoryPicker name="delegate_employee_id" label="Delegate to" requireLinked />
+        <div className="grid gap-3 sm:grid-cols-2"><Field label="Start date"><AustralianDateInput className={inputClass} name="start_date" defaultValue={earliest} min={earliest} max={latest} required /></Field><Field label="End date"><AustralianDateInput className={inputClass} name="end_date" min={earliest} max={latest} required /></Field></div>
+        <p className="text-sm text-gray-600">Waiting applications move to the delegate on the start date and back after the end date.</p>
+    </ActionDialog>;
 }
 
 function OfficeholderDialog({ departments, initialDepartment, onClose, onSaved }: { departments: OrgDepartment[]; initialDepartment: string; onClose: () => void; onSaved: () => void }) {

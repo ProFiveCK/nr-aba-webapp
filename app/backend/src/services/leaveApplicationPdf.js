@@ -61,7 +61,6 @@ const TYPE_BOXES = {
   adoption: { x: 36, baseline: 514 },
 };
 
-const APPROVED_BOX = { left: 189.5, right: 197.9, top: 721, bottom: 729.7 };
 const REASON ={ x: 38, right: 557, baselines: [543.5, 560] };
 const HR_NOTES = { x: 322, right: 553, baselines: [627, 635.2, 643.4, 651.6, 659.8] };
 const HR_CELLS = { before: [31, 124.75], after: [124.75, 218.5], nextDue: [218.5, 312.3], top: 641.35, bottom: 662.4 };
@@ -286,10 +285,7 @@ export async function generateLeaveApplicationPdf(form, { firstPageOnly = false 
   // The next service anniversary, when the charged leave entitlement renews.
   if (form.next_due_date) text(dateOnly(form.next_due_date), cellCentre(HR_CELLS.nextDue), cellBaseline, { size: 8.5, align: 'center' });
 
-  // --- Section 7: final approval -------------------------------------------
-  // This copy only ever exists for an approved application. The Chief
-  // Secretary's signature and date are left blank for signing.
-  tick(APPROVED_BOX, { background: rgb(1, 1, 1), thickness: 1.4 });
+  // Section 7 (Chief Secretary) is left blank: they review and sign offline.
 
   // The supplied form's footer still reads "Nauru"; restate it with the
   // Naoero name used everywhere else in the portal.

@@ -14,7 +14,7 @@ import { createManagedEmployee, createWorkPattern, listLinkableAccounts, updateM
 import { employeeSignature, removeEmployeeSignature, saveEmployeeSignature, signatureUpload } from '../services/employeeSignatures.js';
 import { ROUTINE_REASON, routineReason } from '../middleware/routineReason.js';
 import {
-  NOMINATION_LEVELS, EMPLOYMENT_CATEGORIES, addEmployeeExternalId, addServicePeriod, assignLeaveApprover, closeApprovalAssignment, closeServicePeriod,
+  NOMINATION_LEVELS, EMPLOYMENT_CATEGORIES, addEmployeeExternalId, addServicePeriod, assignLeaveApprover, cancelApprovalDelegation, closeApprovalAssignment, closeServicePeriod, delegateApprovalAssignment,
   assignAccountEmployee, employeeProfile, listEmployeeDirectory, previewApprovalChain, provisionEmployeeAccount, setEmployeeAccount, setEmployeeOrganisation,
 } from '../services/employeeDirectory.js';
 
@@ -159,7 +159,10 @@ router.get('/approval-assignments', centralHr, [query('page').optional().isInt({
   const filters=[req.query.search?.trim()||'',req.query.department_id||null,req.query.level||null,req.query.timing||null];
   const where="($1='' OR position(lower($1) in lower(concat_ws(' ',e.display_name,d.name,v.name)))>0) AND ($2::uuid IS NULL OR a.department_id=$2) AND ($3::text IS NULL OR a.level=$3) AND ($4::text IS NULL OR ($4='current' AND a.effective_from<=(NOW() AT TIME ZONE 'Pacific/Nauru')::date AND (a.effective_to IS NULL OR a.effective_to>=(NOW() AT TIME ZONE 'Pacific/Nauru')::date)) OR ($4='upcoming' AND a.effective_from>(NOW() AT TIME ZONE 'Pacific/Nauru')::date) OR ($4='ended' AND a.effective_to<(NOW() AT TIME ZONE 'Pacific/Nauru')::date))";
   const { rows } = await pool.query(`SELECT a.*,e.display_name AS approver_name,d.name AS department_name,v.name AS division_name,
-    e.status AS employee_status,r.status AS account_status,e.reviewer_id
+    e.status AS employee_status,r.status AS account_status,e.reviewer_id,
+    (SELECT COALESCE(json_agg(json_build_object('id',g.id,'delegate_name',x.display_name,'start_date',g.start_date,'end_date',g.end_date) ORDER BY g.start_date),'[]')
+      FROM hr_approval_delegations g JOIN hr_employees x ON x.id=g.delegate_employee_id
+      WHERE g.assignment_id=a.id AND g.cancelled_at IS NULL AND g.end_date>=(NOW() AT TIME ZONE 'Pacific/Nauru')::date) AS delegations
     FROM hr_approval_assignments a JOIN hr_employees e ON e.id=a.approver_employee_id
     LEFT JOIN reviewers r ON r.id=e.reviewer_id LEFT JOIN hr_departments d ON d.id=a.department_id LEFT JOIN hr_divisions v ON v.id=a.division_id
     WHERE ${where} ORDER BY a.level,a.effective_from,a.id LIMIT $5 OFFSET $6`, [...filters,pageSize,(page-1)*pageSize]);
@@ -170,6 +173,16 @@ router.get('/approval-assignments', centralHr, [query('page').optional().isInt({
 router.post('/approval-assignments/:id/close', centralHr, [employeeId, reason, dateOnly('end_date', true)], async (req, res) => {
   if (!handleValidation(req, res)) return;
   res.json(await closeApprovalAssignment(pool, { assignmentId: req.params.id, endDate: req.body.end_date, actor: actor(req), reason: req.body.reason }));
+});
+
+router.post('/approval-assignments/:id/delegations', centralHr, [employeeId, reason, body('delegate_employee_id').isUUID(), dateOnly('start_date', true), dateOnly('end_date', true)], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  res.status(201).json(await delegateApprovalAssignment(pool, { assignmentId: req.params.id, delegation: req.body, actor: actor(req), reason: req.body.reason }));
+});
+
+router.post('/approval-delegations/:id/cancel', centralHr, [employeeId], async (req, res) => {
+  if (!handleValidation(req, res)) return;
+  res.json(await cancelApprovalDelegation(pool, { delegationId: req.params.id, actor: actor(req) }));
 });
 
 // The staff member's scanned signature, printed on approved leave forms on the

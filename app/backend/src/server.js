@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import { startGovernmentLeaveScheduler } from './services/governmentLeaveJobs.js';
 import { startLeaveNotificationDelivery } from './services/governmentLeaveNotifications.js';
+import { startDelegationSync } from './services/employeeDirectory.js';
 import { buildCookieParser, csrfGuard } from './services/authService.js';
 import { lowerEmail } from './utils/helpers.js';
 import {
@@ -232,6 +233,7 @@ initSchema()
     if (GOVERNMENT_LEAVE_SCHEDULER_ENABLED) startGovernmentLeaveScheduler(pool);
     else console.log('[government-leave-jobs] Disabled; independently approved plans can be run by central HR.');
     startLeaveNotificationDelivery(pool);
+    startDelegationSync(pool);
 
   })
   .catch((err) => {

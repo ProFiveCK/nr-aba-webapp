@@ -38,6 +38,20 @@ export async function initParentApproverSchema(client){
    OR (level='chief_secretary' AND department_id IS NULL AND division_id IS NULL));
  `);
 }
+// An approver away for a while: between the dates the delegate approves in their place.
+export async function initApproverDelegationSchema(client){
+ await client.query(`
+  CREATE TABLE IF NOT EXISTS hr_approval_delegations(
+   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+   assignment_id UUID NOT NULL REFERENCES hr_approval_assignments(id) ON DELETE RESTRICT,
+   delegate_employee_id UUID NOT NULL REFERENCES hr_employees(id) ON DELETE RESTRICT,
+   start_date DATE NOT NULL, end_date DATE NOT NULL CHECK(end_date>=start_date),
+   reason TEXT NOT NULL,
+   recorded_by UUID REFERENCES reviewers(id) ON DELETE SET NULL, recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+   cancelled_by UUID REFERENCES reviewers(id) ON DELETE SET NULL, cancelled_at TIMESTAMPTZ);
+  CREATE INDEX IF NOT EXISTS idx_hr_approval_delegations_assignment ON hr_approval_delegations(assignment_id,start_date,end_date) WHERE cancelled_at IS NULL;
+ `);
+}
 export async function divisionPlacementIssue(client,divisionId){
  if(!divisionId)return null;
  const {rows:[node]}=await client.query('SELECT name,EXISTS(SELECT 1 FROM hr_divisions c WHERE c.parent_division_id=v.id) AS has_children FROM hr_divisions v WHERE v.id=$1',[divisionId]);

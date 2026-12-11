@@ -160,14 +160,41 @@ export function routeLevels(code) {return legacyRoute(code).map(stage=>stage.lev
 export async function effectiveOffices(client,request,level) {
   const enterprise=['division','parent_division','department','chief_secretary'].includes(level),table=enterprise?'hr_approval_assignments':'(SELECT *,NULL::uuid AS division_id FROM hr_gov_consent_offices)';
   const condition="((a.level='division' AND a.department_id=$3 AND a.division_id=$4) OR (a.level='parent_division' AND a.department_id=$3 AND a.division_id=(SELECT v.parent_division_id FROM hr_divisions v WHERE v.id=$4)) OR (a.level IN ('department','relevant_secretary','minister') AND a.department_id=$3) OR (a.level IN ('chief_secretary','hr_verifier') AND a.department_id IS NULL))";
-  const {rows}=await client.query(`SELECT a.*,e.reviewer_id,e.display_name AS approver_name FROM ${table} a JOIN hr_employees e ON e.id=a.approver_employee_id ${enterprise?'': 'LEFT JOIN hr_gov_consent_withdrawals w ON w.office_id=a.id'} WHERE a.level=$1 AND a.effective_from<=$2 AND (${enterprise?'a.effective_to':'COALESCE(w.effective_to,a.effective_to)'} IS NULL OR ${enterprise?'a.effective_to':'COALESCE(w.effective_to,a.effective_to)'}>=$2) AND ${condition}`,[level,today(),request.department_id,request.division_id]);
-  return rows.map(r=>({...r,assignment_kind:enterprise?'enterprise':'consent'}));
+  // While a delegation covers today, the delegate holds the appointment in the officeholder's place.
+  const delegation=enterprise?`LEFT JOIN LATERAL(SELECT d.id AS delegation_id,x.id AS delegate_employee_id,x.reviewer_id AS delegate_reviewer_id,x.display_name AS delegate_name FROM hr_approval_delegations d JOIN hr_employees x ON x.id=d.delegate_employee_id
+    WHERE d.assignment_id=a.id AND d.cancelled_at IS NULL AND $2::date BETWEEN d.start_date AND d.end_date LIMIT 1)d ON TRUE`:'';
+  const {rows}=await client.query(`SELECT a.*,e.reviewer_id,e.display_name AS approver_name${enterprise?',d.*':''} FROM ${table} a JOIN hr_employees e ON e.id=a.approver_employee_id ${enterprise?delegation:'LEFT JOIN hr_gov_consent_withdrawals w ON w.office_id=a.id'} WHERE a.level=$1 AND a.effective_from<=$2 AND (${enterprise?'a.effective_to':'COALESCE(w.effective_to,a.effective_to)'} IS NULL OR ${enterprise?'a.effective_to':'COALESCE(w.effective_to,a.effective_to)'}>=$2) AND ${condition}`,[level,today(),request.department_id,request.division_id]);
+  return rows.map(({delegation_id,delegate_employee_id,delegate_reviewer_id,delegate_name,...r})=>({...r,assignment_kind:enterprise?'enterprise':'consent',
+    ...(delegation_id?{delegation_id,approver_employee_id:delegate_employee_id,reviewer_id:delegate_reviewer_id,approver_name:delegate_name}:{})}));
 }
 export async function bindOffice(client,stage,office,actor,reference,reason) {
   if(!office?.reviewer_id)return null;
   const {rows:[binding]}=await client.query(`INSERT INTO hr_gov_stage_bindings(stage_id,assignment_kind,assignment_id,approver_employee_id,reviewer_id,approver_name,source_reference,recorded_by,reason)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[stage.id,office.assignment_kind,office.id,office.approver_employee_id,office.reviewer_id,office.approver_name,reference||office.source_reference||'Verified dated enterprise office',actor.id,reason]);
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[stage.id,office.assignment_kind,office.id,office.approver_employee_id,office.reviewer_id,office.approver_name,reference||office.source_reference||'Verified dated enterprise office',actor?.id??null,reason]);
   return binding;
+}
+/**
+ * When a delegation starts or ends, moves every undecided step of a pending
+ * application to whoever holds that appointment today. Substitutes HR chose
+ * for one application stay as they are. The caller holds the exclusive
+ * 'hr-approval-assignments' lock.
+ */
+export async function syncDelegatedStages(client,actor=null) {
+  const {rows}=await client.query(`SELECT s.*,to_jsonb(b) AS binding,r.employee_id,r.department_id,r.division_id FROM hr_gov_requests r
+    JOIN hr_gov_request_stages s ON s.request_id=r.id
+    JOIN LATERAL(SELECT * FROM hr_gov_stage_bindings b WHERE b.stage_id=s.id ORDER BY recorded_at DESC,id DESC LIMIT 1)b ON TRUE
+    WHERE r.status='pending' AND b.assignment_kind='enterprise' AND ${activeStageSql('s','r')} AND NOT EXISTS(SELECT 1 FROM hr_gov_decisions d WHERE d.stage_id=s.id)`);
+  const moved=new Set();
+  for(const stage of rows) {
+    const request={id:stage.request_id,department_id:stage.department_id,division_id:stage.division_id};
+    const office=(await effectiveOffices(client,request,stage.level)).find(o=>o.id===stage.binding.assignment_id);
+    if(!office?.reviewer_id||office.approver_employee_id===stage.binding.approver_employee_id)continue;
+    const binding=await bindOffice(client,stage,office,actor,office.delegation_id?`Delegation ${office.delegation_id}`:null,office.delegation_id?'Delegation started':'Delegation ended');
+    await audit(client,actor,'hr.gov.stage.delegated',stage.request_id,{stage_id:stage.id,previous_binding:stage.binding.id,binding});
+    moved.add(stage.request_id);
+  }
+  for(const id of moved)await queueCurrentLeaveApprover(client,id);
+  return moved.size;
 }
 export const activeStageSql=(stage='s',request='r')=>`(NOT EXISTS(SELECT 1 FROM hr_gov_request_route_corrections rc WHERE rc.request_id=${request}.id) OR ${stage}.id=ANY(SELECT unnest(rc.stage_ids) FROM hr_gov_request_route_corrections rc WHERE rc.request_id=${request}.id))`;
 export async function stagesFor(client,id) {

@@ -64,6 +64,7 @@ export const isProd = process.env.NODE_ENV === 'production' || FRONTEND_BASE_URL
 // SFTP sync
 export const SFTP_SYNC_METHOD = process.env.SFTP_SYNC_METHOD || 'database';
 export const WINDOWS_SYNC_URL = process.env.WINDOWS_SYNC_URL || 'http://host.docker.internal:8088/sync-trigger';
+export const PAYEFTS_SYNC_TOKEN = process.env.PAYEFTS_SYNC_TOKEN?.trim();
 export const SYNC_TRIGGER_PATH = process.env.SYNC_TRIGGER_PATH || null;
 export const SYNC_TIMEOUT = Number(process.env.SYNC_TIMEOUT || 30000);
 export const SYNC_ALLOWED_HOSTS = String(process.env.SYNC_ALLOWED_HOSTS || '')

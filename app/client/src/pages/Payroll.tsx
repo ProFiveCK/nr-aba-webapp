@@ -32,15 +32,97 @@ function base64ToBlob(base64: string, mimeType: string) {
     return new Blob([bytes], { type: mimeType });
 }
 
+interface PayEftsResult {
+    downloaded: number;
+    duplicates: number;
+    conflicts: number;
+}
+
+function PayEftsDownload() {
+    const [confirmed, setConfirmed] = useState(false);
+    const [running, setRunning] = useState(false);
+    const [result, setResult] = useState<PayEftsResult | null>(null);
+    const [error, setError] = useState('');
+
+    async function download() {
+        setRunning(true);
+        setConfirmed(false);
+        setError('');
+        setResult(null);
+        try {
+            setResult(await apiClient.post<PayEftsResult>('/payroll/payefts/sync', {}, { timeoutMs: 55_000 }));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not confirm the download.');
+        } finally {
+            setRunning(false);
+        }
+    }
+
+    return (
+        <section className="app-panel p-6">
+            <h2 className="text-xl font-semibold text-gray-900">SaaS PayEFTs</h2>
+            <p className="mt-2 text-sm text-gray-600">
+                Download files modified in the last 3 days to the shared CES\HRP\PayEFTs folder.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-sm text-gray-800">
+                    <input type="checkbox" checked={confirmed} disabled={running}
+                        onChange={event => setConfirmed(event.target.checked)} />
+                    Payroll has finalised the filenames in SaaS.
+                </label>
+                <button type="button" className="toolbar-button toolbar-button-primary"
+                    disabled={!confirmed || running} onClick={download}>
+                    <Icon name="download" />
+                    {running ? 'Downloading…' : 'Download PayEFTs'}
+                </button>
+            </div>
+            <div role="status" className="mt-3 text-sm">
+                {error && <p className="text-red-700">{error}</p>}
+                {result && (
+                    <>
+                        <p className="text-gray-800">
+                            Downloaded {result.downloaded} · Skipped {result.duplicates} with matching contents
+                        </p>
+                        {result.conflicts > 0 && (
+                            <p className="mt-1 text-amber-800">
+                                {result.conflicts} skipped due to filename conflicts.
+                                Check the shared folder before processing these payments.
+                            </p>
+                        )}
+                    </>
+                )}
+            </div>
+        </section>
+    );
+}
+
 export function Payroll() {
     const { user } = useAuth();
+    const canFormat = user?.role === 'payroll' || user?.role === 'admin';
+    const canDownload = user?.permissions?.payroll_access === true;
+    if (!canFormat && !canDownload) {
+        return (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
+                <h2 className="text-xl font-semibold">Payroll access required</h2>
+            </div>
+        );
+    }
+
+    return (
+        <section className="space-y-6">
+            {canDownload && <PayEftsDownload />}
+            {canFormat && <NsfFormatter />}
+        </section>
+    );
+}
+
+function NsfFormatter() {
     const { addToast } = useToast();
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [processing, setProcessing] = useState(false);
     const [error, setError] = useState('');
     const [result, setResult] = useState<PayrollResponse | null>(null);
 
-    const isAllowed = user?.role === 'payroll' || user?.role === 'admin';
     const acceptedTypes = '.xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
     const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -101,19 +183,8 @@ export function Payroll() {
         URL.revokeObjectURL(url);
     };
 
-    if (!isAllowed) {
-        return (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
-                <h2 className="text-xl font-semibold">Payroll access required</h2>
-                <p className="mt-2 text-sm text-amber-800">
-                    Sign in with a payroll account to upload a workbook and generate the NSF file format.
-                </p>
-            </div>
-        );
-    }
-
     return (
-        <section className="space-y-6">
+        <div className="space-y-6">
             <div className="app-panel p-6">
                 <div className="max-w-3xl">
                     <h2 className="text-2xl font-semibold text-gray-900">NSF File Format</h2>
@@ -183,6 +254,6 @@ export function Payroll() {
                     </div>
                 )}
             </div>
-        </section>
+        </div>
     );
 }

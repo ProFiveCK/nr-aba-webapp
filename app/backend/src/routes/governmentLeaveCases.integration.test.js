@@ -222,9 +222,12 @@ describe('government event cases, financial commitments and amendments',{skip:sk
   const view=await w.requestView(pool,user(hr),continued.body.id);assert.equal(view.simple_approval,true);assert.equal(view.stages.length,1);assert.equal((await w.getRequest(pool,old.id)).status,'cancelled');
   const common=await call('/requests',application('recreation','2026-11-16'));assert.equal(common.status,201,JSON.stringify(common.body));assert.equal((await w.requestView(pool,user(hr),common.body.id)).simple_approval,true);
  });
- test('the current approver amends pending dates: days and hold are recalculated, documents kept, approval restarts',async()=>{
+ test('the current approver amends pending dates: days and hold are recalculated, documents kept, approval restarts',async t=>{
+  // Keep the fixed December leave dates outside the 14-day notice window.
   await simpleRoute();const supervisor=officers.division.account;
+  const clock=t.mock.method(Date,'now',()=>Date.parse('2026-12-01T00:00:00Z'));
   const old=await w.submitRequest(pool,{user:user(owner),actor:owner,employeeId:employee.id,data:application('recreation','2026-12-28','2026-12-30'),documents:[doc],simpleApproval:true});
+  clock.mock.restore();
   const amend=(by,data={})=>call('/requests/'+old.id+'/amend',{request_id:randomUUID(),start_date:'2026-12-28',end_date:'2026-12-29',reason,...data},by);
   assert.equal((await amend(owner)).status,403);assert.equal((await amend(officers.department.account)).status,403);
   assert.equal((await amend(supervisor,{end_date:'2026-12-30'})).status,400);

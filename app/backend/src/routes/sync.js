@@ -1,24 +1,16 @@
 import express from 'express';
 import fs from 'fs/promises';
 import { pool } from '../db.js';
-import { requireAuth } from '../services/authService.js';
+import { requireAuth, requirePermission } from '../services/authService.js';
+import { actorFrom, recordAudit } from '../services/auditService.js';
+import { PERMISSIONS, SFTP_SYNC_METHOD, WINDOWS_SYNC_URL, SYNC_TRIGGER_PATH,
+  SYNC_TIMEOUT, SYNC_ALLOWED_HOSTS, PAYEFTS_SYNC_TOKEN } from '../config.js';
 
 const router = express.Router();
 
-// SFTP Sync Configuration
-const SFTP_SYNC_METHOD = process.env.SFTP_SYNC_METHOD || 'database'; // 'direct', 'file', or 'database'
-// Default to host.docker.internal for Docker containers (Windows/Mac), fallback to localhost for Linux native
-const WINDOWS_SYNC_URL = process.env.WINDOWS_SYNC_URL || 'http://host.docker.internal:8088/sync-trigger';
-const SYNC_TRIGGER_PATH = process.env.SYNC_TRIGGER_PATH || null; // For file-based approach
-const SYNC_TIMEOUT = Number(process.env.SYNC_TIMEOUT || 30000); // 30 seconds
-
-// SSRF protection for the Windows sync service. The URL is env-configured (admin-gated endpoint),
+// SSRF protection for the Windows sync service. The URL is env-configured,
 // but we validate the resolved host against an allowlist before issuing any request to prevent
 // the server being used to reach internal metadata/loopback endpoints.
-// Allowed hosts come from SYNC_ALLOWED_HOSTS (comma-separated). Defaults to the sync host itself.
-const SYNC_ALLOWED_HOSTS = String(process.env.SYNC_ALLOWED_HOSTS || '')
-  .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-
 // Private/loopback IPv4 ranges and cloud metadata endpoints we always block.
 const BLOCKED_IP_PATTERNS = [
   /^127\./,                        // loopback
@@ -59,6 +51,45 @@ async function safeFetchSyncUrl(url, init) {
 }
 
 // ========== SFTP SYNC ENDPOINTS ==========
+
+// The client can only request PayEFTs. The Windows service owns both paths.
+let payEftsRunning = false;
+router.post('/payroll/payefts/sync', requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
+  if (SFTP_SYNC_METHOD !== 'direct' || !PAYEFTS_SYNC_TOKEN) {
+    return res.status(503).json({ message: 'Payroll downloads are not configured. Contact ICT.' });
+  }
+  if (payEftsRunning) {
+    return res.status(409).json({ message: 'A PayEFTs download is already running.' });
+  }
+
+  payEftsRunning = true;
+  const audit = { actor: actorFrom(req), entityType: 'payroll_payefts' };
+  try {
+    const url = new URL('/payroll/payefts', WINDOWS_SYNC_URL);
+    const response = await safeFetchSyncUrl(url, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${PAYEFTS_SYNC_TOKEN}` },
+      signal: AbortSignal.timeout(Math.min(SYNC_TIMEOUT, 45_000)),
+    });
+    if (!response.ok) throw new Error('Windows service rejected the download.');
+    const { success, downloaded, duplicates, conflicts } = await response.json();
+    if (success !== true || ![downloaded, duplicates, conflicts].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      throw new Error('Unconfirmed PayEFTs result.');
+    }
+    const counts = { downloaded, duplicates, conflicts };
+    await recordAudit({ ...audit, action: 'payroll.payefts.completed', metadata: counts });
+    return res.json(counts);
+  } catch (error) {
+    await recordAudit({ ...audit, action: 'payroll.payefts.unconfirmed' });
+    const timeout = error.name === 'TimeoutError' || error.name === 'AbortError';
+    return res.status(timeout ? 504 : 502).json({
+      message: 'Could not confirm the PayEFTs download. Check the shared folder before retrying.',
+    });
+  } finally {
+    payEftsRunning = false;
+  }
+});
 
 // Trigger a manual SFTP sync (admin only)
 router.post('/saas/sync-trigger', requireAuth(['admin']), async (req, res) => {

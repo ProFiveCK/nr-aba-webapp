@@ -30,6 +30,7 @@ try {
     Write-Host ""
     Write-Host "Endpoints:"
     Write-Host "  POST /sync-trigger - Trigger immediate sync"
+    Write-Host "  POST /payroll/payefts - Download Payroll PayEFTs"
     Write-Host "  GET /health - Health check"
     Write-Host ""
 }
@@ -68,6 +69,27 @@ while ($listener.IsListening) {
             
             $response.StatusCode = 200
             $response.ContentType = "application/json"
+        }
+        elseif ($method -eq "POST" -and $path -eq "/payroll/payefts") {
+            $token = $env:PAYEFTS_SYNC_TOKEN
+            $response.ContentType = "application/json"
+            if ([string]::IsNullOrWhiteSpace($token) -or
+                $request.Headers["Authorization"] -cne "Bearer $token") {
+                $response.StatusCode = 403
+                $responseData = @{ success = $false } | ConvertTo-Json
+            }
+            else {
+                try {
+                    $result = & (Join-Path $PSScriptRoot 'sync-payefts.ps1')
+                    $response.StatusCode = 200
+                    $responseData = $result | ConvertTo-Json
+                }
+                catch {
+                    Write-Host "  PayEFTs transfer failed."
+                    $response.StatusCode = 500
+                    $responseData = @{ success = $false } | ConvertTo-Json
+                }
+            }
         }
         elseif ($method -eq "POST" -and $path -eq "/sync-trigger") {
             # Trigger sync endpoint

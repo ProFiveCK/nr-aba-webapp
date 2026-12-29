@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import { pool } from '../db.js';
 import { requireAuth, requirePermission } from '../services/authService.js';
@@ -52,43 +53,67 @@ async function safeFetchSyncUrl(url, init) {
 
 // ========== SFTP SYNC ENDPOINTS ==========
 
-// The client can only request PayEFTs. The Windows service owns both paths.
+// The Windows service owns both paths. The audit trail lets a user recover
+// the outcome after refreshing the page or losing the original connection.
+const payEftsTimeoutMs = 180_000;
+const payEftsPath = '/payroll/payefts/sync';
 let payEftsRunning = false;
-router.post('/payroll/payefts/sync', requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
-  if (SFTP_SYNC_METHOD !== 'direct' || !PAYEFTS_SYNC_TOKEN) {
-    return res.status(503).json({ message: 'Payroll downloads are not configured. Contact ICT.' });
-  }
-  if (payEftsRunning) {
-    return res.status(409).json({ message: 'A PayEFTs download is already running.' });
-  }
 
-  payEftsRunning = true;
-  const audit = { actor: actorFrom(req), entityType: 'payroll_payefts' };
+async function runPayEfts(audit) {
   try {
     const url = new URL('/payroll/payefts', WINDOWS_SYNC_URL);
     const response = await safeFetchSyncUrl(url, {
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: `Bearer ${PAYEFTS_SYNC_TOKEN}` },
-      signal: AbortSignal.timeout(Math.min(SYNC_TIMEOUT, 45_000)),
+      signal: AbortSignal.timeout(payEftsTimeoutMs),
     });
     if (!response.ok) throw new Error('Windows service rejected the download.');
     const { success, downloaded, duplicates, conflicts } = await response.json();
     if (success !== true || ![downloaded, duplicates, conflicts].every(n => Number.isSafeInteger(n) && n >= 0)) {
       throw new Error('Unconfirmed PayEFTs result.');
     }
-    const counts = { downloaded, duplicates, conflicts };
-    await recordAudit({ ...audit, action: 'payroll.payefts.completed', metadata: counts });
-    return res.json(counts);
-  } catch (error) {
+    await recordAudit({ ...audit, action: 'payroll.payefts.completed', metadata: { downloaded, duplicates, conflicts } });
+  } catch {
     await recordAudit({ ...audit, action: 'payroll.payefts.unconfirmed' });
-    const timeout = error.name === 'TimeoutError' || error.name === 'AbortError';
-    return res.status(timeout ? 504 : 502).json({
-      message: 'Could not confirm the PayEFTs download. Check the shared folder before retrying.',
-    });
   } finally {
     payEftsRunning = false;
   }
+}
+
+router.post(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
+  if (SFTP_SYNC_METHOD !== 'direct' || !PAYEFTS_SYNC_TOKEN) {
+    return res.status(503).json({ message: 'Payroll downloads are not configured. Contact ICT.' });
+  }
+  if (payEftsRunning) {
+    return res.status(409).json({ message: 'A PayEFTs download is already running.' });
+  }
+  payEftsRunning = true;
+  const audit = { actor: actorFrom(req), entityType: 'payroll_payefts', entityId: randomUUID() };
+  await recordAudit({ ...audit, action: 'payroll.payefts.started' });
+  void runPayEfts(audit);
+  return res.status(202).json({ status: 'processing', requestId: audit.entityId });
+});
+
+router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const { rows: [entry] } = await pool.query(`
+    SELECT entity_id, action, metadata, created_at
+    FROM audit_log
+    WHERE actor_id = $1 AND entity_type = 'payroll_payefts' AND entity_id IS NOT NULL
+      AND ($2::text IS NULL OR entity_id = $2)
+    ORDER BY id DESC LIMIT 1
+  `, [req.user.id, req.query.requestId ?? null]);
+  if (!entry) return res.json({ status: req.query.requestId ? 'unconfirmed' : 'idle' });
+  const requestId = entry.entity_id;
+  if (entry.action === 'payroll.payefts.completed') {
+    return res.json({ status: 'completed', requestId, completedAt: entry.created_at, ...entry.metadata });
+  }
+  // A restart can interrupt a transfer before its final audit event is recorded.
+  if (entry.action === 'payroll.payefts.started' && Date.now() - entry.created_at.getTime() < payEftsTimeoutMs + 10_000) {
+    return res.json({ status: 'processing', requestId });
+  }
+  return res.json({ status: 'unconfirmed', requestId });
 });
 
 // Trigger a manual SFTP sync (admin only)

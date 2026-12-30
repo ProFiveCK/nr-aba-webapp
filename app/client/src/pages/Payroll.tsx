@@ -92,7 +92,8 @@ function PayEftsDownload() {
         <section className="app-panel p-6">
             <h2 className="text-xl font-semibold text-gray-900">SaaS PayEFTs</h2>
             <p className="mt-2 text-sm text-gray-600">
-                Download files modified in the last 3 days to the shared CES\HRP\PayEFTs folder.
+                Once the filenames are final in FMIS, tick the box and click Download PayEFTs
+                to copy the payroll files to Treasury’s Banking folder.
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-4">
                 <label className="flex items-center gap-2 text-sm text-gray-800">

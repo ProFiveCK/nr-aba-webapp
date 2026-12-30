@@ -78,8 +78,29 @@ async function askPayEfts(path, { timeoutMs, ...init }) {
 
 const isCount = n => Number.isSafeInteger(n) && n >= 0;
 // Windows PowerShell 5.1 can serialise an array as { value: [...], Count }.
-const fileNames = list => (Array.isArray(list) ? list : Array.isArray(list?.value) ? list.value : [])
+const listOf = value => (Array.isArray(value) ? value : Array.isArray(value?.value) ? value.value : []);
+const fileNames = list => listOf(list)
   .filter(name => typeof name === 'string').slice(0, 20).map(name => name.slice(0, 200));
+
+// What happened to each file the worker found: copied, present (already in the
+// folder), duplicate (same contents as the delivered file `sameAs`), conflict
+// or failed.
+const payEftsFileResults = ['copied', 'present', 'duplicate', 'conflict', 'failed'];
+const payEftsFiles = list => listOf(list)
+  .filter(file => typeof file?.name === 'string' && payEftsFileResults.includes(file.result))
+  .slice(0, 200)
+  .map(({ name, result, sameAs }) => ({
+    name: name.slice(0, 200), result,
+    ...(typeof sameAs === 'string' && sameAs ? { sameAs: sameAs.slice(0, 200) } : {}),
+  }));
+
+// Results recorded before the worker listed every file named only the skipped ones.
+function payEftsFilesOf(metadata) {
+  return metadata.files ?? [
+    ...fileNames(metadata.seenBeforeFiles).map(name => ({ name, result: 'duplicate' })),
+    ...fileNames(metadata.conflictFiles).map(name => ({ name, result: 'conflict' })),
+  ];
+}
 
 // Turns a worker result into the audit entry to record. Anything unexpected is
 // no outcome. Older workers report success without the breakdown.
@@ -91,14 +112,17 @@ function payEftsOutcome(result, requestId) {
     if (isCount(alreadyPresent) && isCount(seenBefore)) {
       Object.assign(metadata, {
         alreadyPresent, seenBefore,
-        seenBeforeFiles: fileNames(result.seenBeforeFiles), conflictFiles: fileNames(result.conflictFiles),
+        files: result.files === undefined ? payEftsFilesOf(result) : payEftsFiles(result.files),
       });
     }
     return { action: 'payroll.payefts.completed', metadata };
   }
   if (success === false && String(result.requestId).toLowerCase() === requestId) {
     const reason = payEftsFailures.includes(result.reason) ? result.reason : 'error';
-    return { action: 'payroll.payefts.failed', metadata: { reason, downloaded: isCount(downloaded) ? downloaded : 0 } };
+    return {
+      action: 'payroll.payefts.failed',
+      metadata: { reason, downloaded: isCount(downloaded) ? downloaded : 0, files: payEftsFiles(result.files) },
+    };
   }
   return null;
 }
@@ -188,7 +212,11 @@ router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (re
   }
   const status = payEftsStatus(entry.action, entry.created_at, requestId);
   if (status === 'completed' || status === 'failed') {
-    return res.json({ status, requestId, completedAt: entry.created_at, ...entry.metadata });
+    const { seenBeforeFiles, conflictFiles, ...metadata } = entry.metadata;
+    return res.json({
+      status, requestId, completedAt: entry.created_at, ...metadata,
+      files: payEftsFilesOf(entry.metadata),
+    });
   }
   return res.json({ status, requestId });
 });

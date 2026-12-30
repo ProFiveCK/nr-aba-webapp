@@ -35,9 +35,9 @@ The listener expects the WinSCP session script at `C:\SFTP\t1-sftp-sync - 29-12.
 2. Each staged file is compared with `E:\SaaS\saas-in\CES\HRP\PayEFTs`:
    - new contents are moved into the folder (downloaded)
    - same name and same contents: already in the folder
-   - contents delivered before, under another name or since moved out of the folder: skipped and listed by name
+   - contents delivered before (renamed in SaaS, a second copy in the same download, or since moved out of the folder): not copied, and the result names the delivered file it matches
    - same name with different contents: a conflict, the original stays
-3. The result is saved as `results\<request ID>.json` and returned. If the app's connection drops or the backend restarts, the app collects the saved result by request ID. A repeated request ID returns the saved result and never downloads twice.
+3. The result lists every file with what happened to it. It is saved as `results\<request ID>.json` and returned. If the app's connection drops or the backend restarts, the app collects the saved result by request ID. A repeated request ID returns the saved result and never downloads twice.
 
 The app shows Completed, Failed with a reason, or Unconfirmed. Unconfirmed now means the Windows server could not be reached and has no saved result: check the share before retrying. After a failure that copied nothing it is safe to retry.
 
@@ -58,8 +58,8 @@ All under `E:\SaaS\.payefts-state`, restricted to SYSTEM and administrators. Kee
 - `logs\runs.log`: one line per run with counts, seconds, the reason and the error text
 - `logs\winscp-<request ID>.log`: WinSCP session log, kept 30 days
 - `results\`: saved results, kept 30 days
-- `hashes\`: one marker per file contents ever seen in the folder. Removing a marker allows that file to be delivered again.
-- `indexed.txt`: files in the folder that are already hashed, so each file is hashed once
+- `hashes\`: one marker per file contents ever seen in the folder, holding the name it was delivered under. Removing a marker allows that file to be delivered again.
+- `indexed-names.txt`: files in the folder that are already hashed, so each file is hashed once
 
 The listener logs each request to `C:\Scripts\Logs\sync-web-service-<year><month>.log`.
 
@@ -68,7 +68,7 @@ Files archived out of the PayEFTs folder before the worker first ran are not in 
 ## Verification
 
 - `.\Install-PayEFTs.ps1` reports all files as matching and the listener as healthy.
-- With an approved test file, a Payroll account downloads it and the log shows Downloaded 1. A second request shows it as already in the folder. After a rename in SaaS, the next request lists it as delivered before.
+- With an approved test file, a Payroll account downloads it and the log shows Downloaded 1. A second request shows it as already in the folder. After a rename in SaaS, the next request lists the new name as not copied, same as the delivered file.
 - A request without the service token receives HTTP 403. The general SaaS trigger rejects a non-admin account.
 
 ## Access

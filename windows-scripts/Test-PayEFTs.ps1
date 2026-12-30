@@ -19,6 +19,16 @@ function Expect($result, [hashtable]$values) {
         }
     }
 }
+# The outcome recorded for one file, as "result" or "result=name it matches".
+function Outcome($result, [string]$Name) {
+    $file = @($result.files | Where-Object { $_.name -eq $Name })
+    if ($file.Count -ne 1) { throw "Expected one entry for $Name, got $($file.Count)." }
+    if ($file[0].sameAs) { return "$($file[0].result)=$($file[0].sameAs)" }
+    $file[0].result
+}
+function Same([string]$Label, $actual, $expected) {
+    if ("$actual" -ne "$expected") { throw "${Label}: expected '$expected', got '$actual'." }
+}
 function Put([string]$Folder, [string]$Name, [string]$Text) {
     $path = Join-Path $Folder $Name
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -30,16 +40,22 @@ try {
     Put $remote (Join-Path 'sub' 'b.txt') 'two'
 
     'New files are copied, keeping subfolders.'
-    Expect (Sync) @{ success = $true; reason = ''; downloaded = 2; duplicates = 0; conflicts = 0 }
+    $first = Sync
+    Expect $first @{ success = $true; reason = ''; downloaded = 2; duplicates = 0; conflicts = 0 }
+    Same 'a.txt' (Outcome $first 'a.txt') 'copied'
+    Same 'b.txt' (Outcome $first (Join-Path 'sub' 'b.txt')) 'copied'
     if ([IO.File]::ReadAllText((Join-Path $destination (Join-Path 'sub' 'b.txt'))) -ne 'two') { throw 'b.txt was not published.' }
 
     'A second run finds them already in the folder.'
-    Expect (Sync) @{ success = $true; downloaded = 0; alreadyPresent = 2; seenBefore = 0; duplicates = 2 }
+    $second = Sync
+    Expect $second @{ success = $true; downloaded = 0; alreadyPresent = 2; seenBefore = 0; duplicates = 2 }
+    Same 'a.txt' (Outcome $second 'a.txt') 'present'
 
     'A file renamed in SaaS is not delivered twice.'
     Move-Item -LiteralPath (Join-Path $remote 'a.txt') -Destination (Join-Path $remote 'renamed.txt')
     $renamed = Sync
-    Expect $renamed @{ success = $true; downloaded = 0; alreadyPresent = 1; seenBefore = 1; duplicates = 2; seenBeforeFiles = 'renamed.txt' }
+    Expect $renamed @{ success = $true; downloaded = 0; alreadyPresent = 1; seenBefore = 1; duplicates = 2 }
+    Same 'renamed.txt' (Outcome $renamed 'renamed.txt') 'duplicate=a.txt'
     if ([IO.File]::Exists((Join-Path $destination 'renamed.txt'))) { throw 'The renamed file was published.' }
 
     'A file moved out of the folder is not delivered again.'
@@ -49,18 +65,39 @@ try {
     'A file placed in the folder by hand is recognised by its contents.'
     Put $destination 'manual.txt' 'three'
     Put $remote 'other-name.txt' 'three'
-    Expect (Sync) @{ success = $true; downloaded = 0; seenBefore = 2 }
+    $manual = Sync
+    Expect $manual @{ success = $true; downloaded = 0; seenBefore = 2 }
+    Same 'other-name.txt' (Outcome $manual 'other-name.txt') 'duplicate=manual.txt'
     Remove-Item -LiteralPath (Join-Path $remote 'other-name.txt')
+
+    'Two copies of the same contents in one download: one is copied, the other names it.'
+    Put $remote 'twin-1.txt' 'pair'
+    Put $remote 'twin-2.txt' 'pair'
+    $twins = Sync
+    Expect $twins @{ success = $true; downloaded = 1; seenBefore = 2 }
+    Same 'twin-1.txt' (Outcome $twins 'twin-1.txt') 'copied'
+    Same 'twin-2.txt' (Outcome $twins 'twin-2.txt') 'duplicate=twin-1.txt'
+    Remove-Item -LiteralPath (Join-Path $remote 'twin-1.txt'), (Join-Path $remote 'twin-2.txt')
+
+    'A marker from an earlier version has no name: the file is still skipped.'
+    Put $remote 'old-marker.txt' 'legacy'
+    $legacyHash = (Get-FileHash -LiteralPath (Join-Path $remote 'old-marker.txt') -Algorithm SHA256).Hash
+    [IO.File]::WriteAllText((Join-Path (Join-Path $state 'hashes') $legacyHash), '')
+    Same 'old-marker.txt' (Outcome (Sync) 'old-marker.txt') 'duplicate'
+    Remove-Item -LiteralPath (Join-Path $remote 'old-marker.txt')
 
     'Same name with different contents is a conflict and the original stays.'
     Put $remote (Join-Path 'sub' 'b.txt') 'changed'
     $conflict = Sync
-    Expect $conflict @{ success = $true; downloaded = 0; conflicts = 1; conflictFiles = (Join-Path 'sub' 'b.txt') }
+    Expect $conflict @{ success = $true; downloaded = 0; conflicts = 1 }
+    Same 'b.txt' (Outcome $conflict (Join-Path 'sub' 'b.txt')) 'conflict'
     if ([IO.File]::ReadAllText((Join-Path $destination (Join-Path 'sub' 'b.txt'))) -ne 'two') { throw 'The conflict overwrote the original.' }
 
     'A repeated request returns the saved result without downloading again.'
     Put $remote 'late.txt' 'four'
-    Expect (Sync $conflict.requestId) @{ success = $true; downloaded = 0; conflicts = 1; seconds = $conflict.seconds }
+    $repeated = Sync $conflict.requestId
+    Expect $repeated @{ success = $true; downloaded = 0; conflicts = 1; seconds = $conflict.seconds }
+    Same 'b.txt in the saved result' (Outcome $repeated (Join-Path 'sub' 'b.txt')) 'conflict'
     if ([IO.File]::Exists((Join-Path $destination 'late.txt'))) { throw 'A repeated request downloaded again.' }
 
     'Leftovers from a killed run are removed.'
@@ -87,7 +124,7 @@ try {
 
     'Every run is in the local log.'
     $lines = @([IO.File]::ReadAllLines((Join-Path (Join-Path $state 'logs') 'runs.log')))
-    if ($lines.Count -ne 9) { throw "Expected 9 log lines, got $($lines.Count)." }
+    if ($lines.Count -ne 11) { throw "Expected 11 log lines, got $($lines.Count)." }
     if (!($lines[-1] | ConvertFrom-Json).error) { throw 'The failed run has no error text in the log.' }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

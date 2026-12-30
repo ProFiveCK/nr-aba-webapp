@@ -148,7 +148,8 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   assert.equal(failedRow.reason, 'timeout');
   assert.ok(failedRow.finishedAt);
 
-  // A dropped connection: the saved result is collected by request ID.
+  // A dropped connection: the saved result is collected by request ID. This
+  // one is from the worker that named only the skipped files.
   const saved = {
     success: true, downloaded: 1, duplicates: 3, alreadyPresent: 2, seenBefore: 1, conflicts: 0,
     seenBeforeFiles: { value: ['renamed.txt'], Count: 1 }, conflictFiles: [], seconds: 61.2,
@@ -163,7 +164,8 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   assert.equal(collected.downloaded, 1);
   assert.equal(collected.alreadyPresent, 2);
   assert.equal(collected.seenBefore, 1);
-  assert.deepEqual(collected.seenBeforeFiles, ['renamed.txt']);
+  assert.deepEqual(collected.files, [{ name: 'renamed.txt', result: 'duplicate' }]);
+  assert.equal(collected.seenBeforeFiles, undefined);
   assert.equal(collected.seconds, undefined);
   const collectedRow = (await (await history()).json()).entries[0];
   assert.equal(collectedRow.alreadyPresent, 2);
@@ -190,8 +192,20 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   const interrupted = await startedRow(1);
   assert.deepEqual(await (await status(interrupted)).json(), { status: 'processing', requestId: interrupted });
   assert.deepEqual(await actions(interrupted), ['payroll.payefts.started']);
-  respond = (req, res) => res.end(JSON.stringify({ ...saved, requestId: interrupted }));
-  assert.equal((await (await status(interrupted)).json()).status, 'completed');
+  // The current worker lists every file with what happened to it.
+  const files = [
+    { name: '20261230\\Wages.ABA', result: 'copied' },
+    { name: '20261230\\Wages_Archive.ABA', result: 'duplicate', sameAs: '20261230\\Wages.ABA' },
+    { name: 'kept.ABA', result: 'present', sameAs: '' },
+    { name: 'unknown.ABA', result: 'deleted' },
+    { result: 'copied' },
+  ];
+  respond = (req, res) => res.end(JSON.stringify({
+    ...saved, seenBeforeFiles: undefined, files, requestId: interrupted,
+  }));
+  const recovered = await (await status(interrupted)).json();
+  assert.equal(recovered.status, 'completed');
+  assert.deepEqual(recovered.files, [files[0], files[1], { name: 'kept.ABA', result: 'present' }]);
   assert.deepEqual(await actions(interrupted), ['payroll.payefts.started', 'payroll.payefts.completed']);
   respond = notFound;
   const lost = await startedRow(10);

@@ -35,16 +35,25 @@ function base64ToBlob(base64: string, mimeType: string) {
     return new Blob([bytes], { type: mimeType });
 }
 
-// Older workers report duplicates only, without the breakdown or the filenames.
+interface PayEftsFile {
+    name: string;
+    result: 'copied' | 'present' | 'duplicate' | 'conflict' | 'failed';
+    /** For a duplicate: the delivered file with the same contents, when known. */
+    sameAs?: string;
+}
+
+// Older workers report duplicates only, without the breakdown or every filename.
+interface PayEftsCompleted {
+    status: 'completed'; requestId: string; completedAt: string;
+    downloaded: number; duplicates: number; conflicts: number;
+    alreadyPresent?: number; seenBefore?: number; files?: PayEftsFile[];
+}
+
 type PayEftsStatus =
     | { status: 'idle' }
     | { status: 'processing' | 'unconfirmed'; requestId: string }
     | { status: 'failed'; requestId: string; reason: string; downloaded: number }
-    | {
-        status: 'completed'; requestId: string; completedAt: string;
-        downloaded: number; duplicates: number; conflicts: number;
-        alreadyPresent?: number; seenBefore?: number; seenBeforeFiles?: string[]; conflictFiles?: string[];
-    };
+    | PayEftsCompleted;
 
 const payEftsPath = '/payroll/payefts/sync';
 
@@ -61,6 +70,65 @@ const failureReason: Record<string, string> = {
 function failureMessage(reason: string | null, downloaded: number | null) {
     return (failureReason[reason ?? ''] ?? 'The Windows server reported an error.')
         + (downloaded ? ` ${downloaded} copied before it stopped.` : ' Nothing was copied.');
+}
+
+// One line per outcome, most important first. The files that were already in
+// the folder stay folded away: nothing happened to them.
+const fileGroups = [
+    { result: 'copied', label: 'copied to the Banking folder', tone: 'text-emerald-700', open: true },
+    { result: 'duplicate', label: 'not copied: same contents as a file already delivered', tone: 'text-amber-800', open: true },
+    { result: 'conflict', label: 'not copied: a different file with this name is already in the folder', tone: 'text-amber-800', open: true },
+    { result: 'present', label: 'already in the folder', tone: 'text-gray-700', open: false },
+] as const;
+
+/** Splits `20261230\Wages.ABA` into its folder and file name. */
+function splitPath(path: string) {
+    const at = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+    return { folder: path.slice(0, Math.max(at, 0)), file: path.slice(at + 1) };
+}
+
+function PayEftsResult({ result }: { result: PayEftsCompleted }) {
+    const counts = {
+        copied: result.downloaded,
+        duplicate: result.seenBefore ?? 0,
+        conflict: result.conflicts,
+        present: result.alreadyPresent ?? result.duplicates,
+    };
+    const found = result.downloaded + result.duplicates + result.conflicts;
+    return (
+        <div className="mt-4 border-t border-gray-200 pt-4">
+            <p className="text-gray-600">Last download · {formatDateTime(result.completedAt)}</p>
+            {found === 0 && <p className="mt-2 text-gray-800">No PayEFTs files changed in SaaS in the last 3 days.</p>}
+            {fileGroups.filter(group => counts[group.result] > 0).map(group => {
+                const files = (result.files ?? []).filter(file => file.result === group.result);
+                const heading = `${counts[group.result]} ${group.label}`;
+                if (!files.length) return <p key={group.result} className={`mt-2 font-medium ${group.tone}`}>{heading}</p>;
+                return (
+                    <details key={group.result} open={group.open} className="mt-2">
+                        <summary className={`cursor-pointer font-medium ${group.tone}`}>{heading}</summary>
+                        <ul className="mt-1 space-y-1 break-words pl-4 text-gray-800 sm:space-y-0.5">
+                            {files.map(file => {
+                                const { folder, file: name } = splitPath(file.name);
+                                const match = file.sameAs ? splitPath(file.sameAs) : null;
+                                return (
+                                    <li key={file.name}>
+                                        {folder && <span className="text-gray-500">{folder} / </span>}
+                                        {name}
+                                        {match && (
+                                            <span className="block text-gray-500 sm:inline">
+                                                <span className="hidden sm:inline"> · </span>
+                                                same as {match.folder && match.folder !== folder ? `${match.folder} / ` : ''}{match.file}
+                                            </span>
+                                        )}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </details>
+                );
+            })}
+        </div>
+    );
 }
 
 function PayEftsDownload() {
@@ -134,30 +202,7 @@ function PayEftsDownload() {
                 <div role="status" className="mt-3 text-sm">
                     {running && !error && <p className="text-gray-600">Downloading PayEFTs. You can return to this page for the result.</p>}
                     {error && <p className="text-red-700">{error}</p>}
-                    {result && (
-                        <>
-                            <p className="text-gray-800">
-                                {formatDateTime(result.completedAt)} · {result.downloaded + result.duplicates + result.conflicts === 0
-                                    ? 'No PayEFTs files changed in SaaS in the last 3 days'
-                                    : result.alreadyPresent === undefined
-                                        ? `Downloaded ${result.downloaded} · Skipped ${result.duplicates} with matching contents`
-                                        : `Downloaded ${result.downloaded} · Already in the folder ${result.alreadyPresent}`}
-                            </p>
-                            {!!result.seenBefore && (
-                                <p className="mt-1 text-amber-800">
-                                    {result.seenBefore} skipped: delivered before under another name, or since moved out of the folder.
-                                    {' '}{result.seenBeforeFiles?.join(', ')}
-                                </p>
-                            )}
-                            {result.conflicts > 0 && (
-                                <p className="mt-1 text-amber-800">
-                                    {result.conflicts} skipped due to filename conflicts.
-                                    Check the shared folder before processing these payments.
-                                    {' '}{result.conflictFiles?.join(', ')}
-                                </p>
-                            )}
-                        </>
-                    )}
+                    {result && <PayEftsResult result={result} />}
                 </div>
             </section>
             <PayEftsHistory running={running} />
@@ -190,6 +235,11 @@ interface PayEftsHistoryPage {
     }[];
     pageSize: number;
     total: number;
+}
+
+/** Same contents as a delivered file, or a name already used by a different file. */
+function notCopied(entry: { seenBefore: number | null; conflicts: number | null }) {
+    return (entry.seenBefore ?? 0) + (entry.conflicts ?? 0);
 }
 
 function PayEftsHistory({ running }: { running: boolean }) {
@@ -246,10 +296,9 @@ function PayEftsHistory({ running }: { running: boolean }) {
                                         <th scope="col">Requested</th>
                                         <th scope="col">Requested by</th>
                                         <th scope="col">Status</th>
-                                        <th scope="col" className="text-right">Downloaded</th>
+                                        <th scope="col" className="text-right">Copied</th>
                                         <th scope="col" className="text-right">Already in folder</th>
-                                        <th scope="col" className="text-right">Delivered before</th>
-                                        <th scope="col" className="text-right">Conflicts</th>
+                                        <th scope="col" className="text-right">Not copied</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -272,8 +321,9 @@ function PayEftsHistory({ running }: { running: boolean }) {
                                             </td>
                                             <td className="text-right tabular-nums">{entry.downloaded ?? '—'}</td>
                                             <td className="text-right tabular-nums">{entry.alreadyPresent ?? entry.duplicates ?? '—'}</td>
-                                            <td className="text-right tabular-nums">{entry.seenBefore ?? '—'}</td>
-                                            <td className="text-right tabular-nums">{entry.conflicts ?? '—'}</td>
+                                            <td className={`text-right tabular-nums ${notCopied(entry) ? 'text-amber-800' : ''}`}>
+                                                {entry.conflicts === null ? '—' : notCopied(entry)}
+                                            </td>
                                         </tr>
                                     ))}
                                 </tbody>

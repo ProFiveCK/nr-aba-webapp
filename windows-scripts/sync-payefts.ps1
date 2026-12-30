@@ -35,10 +35,18 @@ if ([IO.File]::Exists($resultPath)) { return [IO.File]::ReadAllText($resultPath)
 $result = [ordered]@{
     requestId = $RequestId; success = $false; reason = 'access'
     downloaded = 0; duplicates = 0; alreadyPresent = 0; seenBefore = 0; conflicts = 0; failed = 0
-    seenBeforeFiles = @(); conflictFiles = @(); seconds = 0; finishedAt = ''
+    files = @(); seconds = 0; finishedAt = ''
 }
-$seenBeforeFiles = New-Object 'Collections.Generic.List[string]'
-$conflictFiles = New-Object 'Collections.Generic.List[string]'
+# Every staged file with what happened to it: copied, present, duplicate
+# (with the name it was delivered under), conflict or failed.
+$files = New-Object 'Collections.Generic.List[object]'
+
+# A marker is named after a file's SHA-256 and holds the name those contents
+# were first delivered under. Markers from earlier versions are empty.
+function Set-Marker([string]$Hash, [string]$Name) {
+    $path = Join-Path $history $Hash
+    if (![IO.File]::Exists($path) -or !(Get-Item -LiteralPath $path -Force).Length) { [IO.File]::WriteAllText($path, $Name) }
+}
 $problem = ''
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $lock = $null
@@ -121,20 +129,21 @@ try {
     }
 
     # Remember the contents of every file already in the folder, however it got
-    # there. Each file is hashed once: indexed.txt lists the ones already done.
+    # there. Each file is hashed once: indexed-names.txt lists the ones already
+    # done. (indexed.txt is from the version that did not record names.)
     $result.reason = 'access'
     [void][IO.Directory]::CreateDirectory($destination)
-    $indexPath = Join-Path $state 'indexed.txt'
+    $indexPath = Join-Path $state 'indexed-names.txt'
     $indexed = New-Object 'Collections.Generic.HashSet[string]'
     if ([IO.File]::Exists($indexPath)) {
         foreach ($line in [IO.File]::ReadAllLines($indexPath)) { [void]$indexed.Add($line) }
     }
     foreach ($existing in Get-ChildItem -LiteralPath $destination -File -Recurse -Force) {
-        $key = '{0}|{1}|{2}' -f $existing.Length, $existing.LastWriteTimeUtc.Ticks, $existing.FullName.Substring($destination.Length + 1)
+        $relative = $existing.FullName.Substring($destination.Length + 1)
+        $key = '{0}|{1}|{2}' -f $existing.Length, $existing.LastWriteTimeUtc.Ticks, $relative
         if ($indexed.Contains($key)) { continue }
         try {
-            $hash = (Get-FileHash -LiteralPath $existing.FullName -Algorithm SHA256).Hash
-            [IO.File]::WriteAllText((Join-Path $history $hash), '')
+            Set-Marker (Get-FileHash -LiteralPath $existing.FullName -Algorithm SHA256).Hash $relative
             [IO.File]::AppendAllText($indexPath, $key + [Environment]::NewLine)
         } catch { }   # Open in another program: indexed on the next run.
     }
@@ -148,24 +157,28 @@ try {
             $marker = Join-Path $history $hash
             if ([IO.File]::Exists($target)) {
                 if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -eq $hash) {
-                    [IO.File]::WriteAllText($marker, '')
+                    Set-Marker $hash $name
                     $result.alreadyPresent++
+                    $files.Add([ordered]@{ name = $name; result = 'present' })
                 } else {
                     $result.conflicts++
-                    $conflictFiles.Add($name)
+                    $files.Add([ordered]@{ name = $name; result = 'conflict' })
                 }
             } elseif ([IO.File]::Exists($marker)) {
-                # Same contents delivered before: renamed in SaaS, or moved out of the folder.
+                # Same contents delivered before: renamed in SaaS, a second copy
+                # in this download, or since moved out of the folder.
                 $result.seenBefore++
-                $seenBeforeFiles.Add($name)
+                $files.Add([ordered]@{ name = $name; result = 'duplicate'; sameAs = [IO.File]::ReadAllText($marker).Trim() })
             } else {
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
                 [IO.File]::Move($file.FullName, $target)
-                [IO.File]::WriteAllText($marker, '')
+                Set-Marker $hash $name
                 $result.downloaded++
+                $files.Add([ordered]@{ name = $name; result = 'copied' })
             }
         } catch {
             $result.failed++
+            $files.Add([ordered]@{ name = $name; result = 'failed' })
             $problem = $_.Exception.GetBaseException().Message
         }
     }
@@ -180,13 +193,12 @@ try {
 }
 
 $result.duplicates = $result.alreadyPresent + $result.seenBefore
-$result.seenBeforeFiles = $seenBeforeFiles.GetRange(0, [math]::Min(20, $seenBeforeFiles.Count)).ToArray()
-$result.conflictFiles = $conflictFiles.GetRange(0, [math]::Min(20, $conflictFiles.Count)).ToArray()
+$result.files = $files.GetRange(0, [math]::Min(200, $files.Count)).ToArray()
 $result.seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
 $result.finishedAt = [datetime]::UtcNow.ToString('o')
-[IO.File]::WriteAllText($resultPath, ($result | ConvertTo-Json -Compress))
+[IO.File]::WriteAllText($resultPath, ($result | ConvertTo-Json -Compress -Depth 4))
 # The local log also keeps the error text. It stays on this server.
 $result.error = $problem
-[IO.File]::AppendAllText((Join-Path $logs 'runs.log'), ($result | ConvertTo-Json -Compress) + [Environment]::NewLine)
+[IO.File]::AppendAllText((Join-Path $logs 'runs.log'), ($result | ConvertTo-Json -Compress -Depth 4) + [Environment]::NewLine)
 $result.Remove('error')
 [pscustomobject]$result

@@ -79,7 +79,7 @@ while ($listener.IsListening) {
                 $result = & $PayEftsWorker -SessionScript $PayEftsSessionScript -RequestId $requestId
                 Log "  PayEFTs ${requestId}: success=$($result.success) reason=$($result.reason) downloaded=$($result.downloaded) seconds=$($result.seconds)"
                 $response.StatusCode = 200
-                $responseData = $result | ConvertTo-Json -Compress
+                $responseData = $result | ConvertTo-Json -Compress -Depth 4
             }
             catch {
                 Log "  PayEFTs worker could not run: $($_.Exception.Message)"

@@ -1,11 +1,6 @@
-# Run as Administrator
-# This allows the PowerShell script to listen on port 8088 without admin rights
-
-Write-Host "Setting up URL reservation for SFTP Sync Service..."
-
-# Allow Everyone to bind to this port
-netsh http add urlacl url=http://+:8088/ user=Everyone
-
-Write-Host "✓ URL reservation created successfully"
-Write-Host ""
-Write-Host "The service can now run without administrator privileges"
+# Run as Administrator.
+# Reserves port 8088 for the account the listener runs as. The task runs as
+# SYSTEM, which can listen without a reservation: this only stops other
+# accounts from taking the port.
+netsh http delete urlacl url=http://+:8088/ | Out-Null
+netsh http add urlacl url=http://+:8088/ user="NT AUTHORITY\SYSTEM"

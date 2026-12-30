@@ -27,9 +27,12 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   const pool = await connectTestDatabase();
   t.after(() => pool.end());
   const auth = await import('../services/authService.js');
+  const errors = await import('../middleware/errors.js');
+  errors.enableAsyncErrors();
   const app = express();
   app.use(express.json());
   app.use('/api', (await import('./sync.js')).default);
+  app.use(errors.errorHandler);
   const server = createServer(app);
   await listen(server);
   t.after(() => server.close());
@@ -42,6 +45,7 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   const authorization = `Bearer ${auth.buildTokenPayload(user, session.tokenId, session.expiresAt)}`;
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const status = (id = '') => fetch(`${base}/payroll/payefts/sync${id ? '?requestId=' + id : ''}`, { headers: { authorization } });
+  const history = (page = 1) => fetch(`${base}/payroll/payefts/history?page=${page}`, { headers: { authorization } });
   const post = path => fetch(`${base}/${path}`, {
     method: 'POST',
     headers: { authorization, 'Content-Type': 'application/json' },
@@ -50,7 +54,9 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
 
   assert.equal((await post('payroll/payefts/sync')).status, 403);
   assert.equal((await status()).status, 403);
+  assert.equal((await history()).status, 403);
   await grantAccess(pool, user.id, { payroll_access: true });
+  assert.equal((await history(-1)).status, 400);
   assert.deepEqual(await (await status()).json(), { status: 'idle' });
   assert.equal((await post('saas/sync-trigger')).status, 403);
   const response = await post('payroll/payefts/sync');
@@ -61,6 +67,10 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   assert.deepEqual(await (await status(pending.requestId)).json(), pending);
   assert.deepEqual(await (await status(randomUUID())).json(), { status: 'unconfirmed' });
   assert.equal((await post('payroll/payefts/sync')).status, 409);
+  const during = await (await history()).json();
+  assert.equal(during.entries[0].status, 'busy');
+  assert.equal(during.entries[1].status, 'processing');
+  assert.deepEqual(await (await status()).json(), pending);
   release();
   let completed;
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -75,5 +85,28 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   assert.equal(completed.conflicts, 0);
   assert.deepEqual(requests, [{ path: '/payroll/payefts', authorization: `Bearer ${token}` }]);
   const audit = await pool.query('SELECT action FROM audit_log WHERE actor_id = $1 ORDER BY id', [user.id]);
-  assert.deepEqual(audit.rows, [{ action: 'payroll.payefts.started' }, { action: 'payroll.payefts.completed' }]);
+  assert.deepEqual(audit.rows, [
+    { action: 'payroll.payefts.started' }, { action: 'payroll.payefts.busy' }, { action: 'payroll.payefts.completed' },
+  ]);
+  const { entries } = await (await history()).json();
+  assert.equal(entries.filter(row => row.id === pending.requestId).length, 1);
+  const entry = entries.find(row => row.id === pending.requestId);
+  assert.equal(entry.requester, user.display_name);
+  assert.equal(entry.status, 'completed');
+  assert.equal(entry.downloaded, 2);
+  assert.equal(entry.duplicates, 1);
+  assert.equal(entry.conflicts, 0);
+  assert.ok(entry.requestedAt && entry.finishedAt);
+
+  // Before request IDs were introduced only the outcome was recorded.
+  await pool.query(`
+    INSERT INTO audit_log (actor_id, actor_email, action, entity_type)
+    VALUES ($1, $2, 'payroll.payefts.unconfirmed', 'payroll_payefts')
+  `, [user.id, user.email]);
+  const legacy = (await (await history()).json()).entries[0];
+  assert.equal(legacy.requester, user.display_name);
+  assert.equal(legacy.status, 'unconfirmed');
+  assert.equal(legacy.requestedAt, null);
+  assert.ok(legacy.finishedAt);
+  assert.equal(legacy.downloaded, null);
 });

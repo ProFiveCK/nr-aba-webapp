@@ -82,18 +82,29 @@ async function runPayEfts(audit) {
 }
 
 router.post(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
+  const audit = { actor: actorFrom(req), entityType: 'payroll_payefts', entityId: randomUUID() };
+  const requesterName = req.user.display_name || req.user.login_alias || req.user.email;
   if (SFTP_SYNC_METHOD !== 'direct' || !PAYEFTS_SYNC_TOKEN) {
+    await recordAudit({ ...audit, action: 'payroll.payefts.not_configured', metadata: { requesterName } });
     return res.status(503).json({ message: 'Payroll downloads are not configured. Contact ICT.' });
   }
   if (payEftsRunning) {
+    await recordAudit({ ...audit, action: 'payroll.payefts.busy', metadata: { requesterName } });
     return res.status(409).json({ message: 'A PayEFTs download is already running.' });
   }
   payEftsRunning = true;
-  const audit = { actor: actorFrom(req), entityType: 'payroll_payefts', entityId: randomUUID() };
-  await recordAudit({ ...audit, action: 'payroll.payefts.started' });
+  await recordAudit({ ...audit, action: 'payroll.payefts.started', metadata: { requesterName } });
   void runPayEfts(audit);
   return res.status(202).json({ status: 'processing', requestId: audit.entityId });
 });
+
+function payEftsStatus(action, requestedAt) {
+  if (action === 'payroll.payefts.started') {
+    // A restart can interrupt a transfer before its final audit event is recorded.
+    return Date.now() - requestedAt.getTime() < payEftsTimeoutMs + 10_000 ? 'processing' : 'unconfirmed';
+  }
+  return action.replace('payroll.payefts.', '');
+}
 
 router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
@@ -101,6 +112,7 @@ router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (re
     SELECT entity_id, action, metadata, created_at
     FROM audit_log
     WHERE actor_id = $1 AND entity_type = 'payroll_payefts' AND entity_id IS NOT NULL
+      AND action IN ('payroll.payefts.started', 'payroll.payefts.completed', 'payroll.payefts.unconfirmed')
       AND ($2::text IS NULL OR entity_id = $2)
     ORDER BY id DESC LIMIT 1
   `, [req.user.id, req.query.requestId ?? null]);
@@ -109,11 +121,54 @@ router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (re
   if (entry.action === 'payroll.payefts.completed') {
     return res.json({ status: 'completed', requestId, completedAt: entry.created_at, ...entry.metadata });
   }
-  // A restart can interrupt a transfer before its final audit event is recorded.
-  if (entry.action === 'payroll.payefts.started' && Date.now() - entry.created_at.getTime() < payEftsTimeoutMs + 10_000) {
-    return res.json({ status: 'processing', requestId });
+  return res.json({ status: payEftsStatus(entry.action, entry.created_at), requestId });
+});
+
+// Older runs recorded only the outcome, without a request ID. Give each of
+// those events its own row and leave the original request time unknown.
+router.get('/payroll/payefts/history', requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
+  const page = Number(req.query.page ?? 1);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) {
+    return res.status(400).json({ message: 'Invalid history page.' });
   }
-  return res.json({ status: 'unconfirmed', requestId });
+  const pageSize = 15;
+  res.set('Cache-Control', 'private, no-store');
+  const { rows } = await pool.query(`
+    WITH requests AS (
+      SELECT COALESCE(entity_id, 'legacy:' || id) AS request_id,
+             actor_id, MAX(actor_email) AS email, MAX(metadata->>'requesterName') AS saved_name,
+             MIN(created_at) FILTER (WHERE action IN (
+               'payroll.payefts.started', 'payroll.payefts.busy', 'payroll.payefts.not_configured'
+             )) AS requested_at,
+             MAX(created_at) FILTER (WHERE action IN (
+               'payroll.payefts.completed', 'payroll.payefts.unconfirmed'
+             )) AS finished_at,
+             MAX((metadata->>'downloaded')::int) AS downloaded,
+             MAX((metadata->>'duplicates')::int) AS duplicates,
+             MAX((metadata->>'conflicts')::int) AS conflicts,
+             (array_agg(action ORDER BY id DESC))[1] AS last_action,
+             MIN(id) AS first_id, COUNT(*) OVER()::int AS total
+      FROM audit_log
+      WHERE entity_type = 'payroll_payefts'
+      GROUP BY COALESCE(entity_id, 'legacy:' || id), actor_id
+      ORDER BY first_id DESC LIMIT $1 OFFSET $2
+    )
+    SELECT requests.*, COALESCE(NULLIF(saved_name, ''), NULLIF(r.display_name, ''),
+             NULLIF(requests.email, ''), r.login_alias, 'Unknown') AS requester
+    FROM requests LEFT JOIN reviewers r ON r.id = requests.actor_id
+    ORDER BY first_id DESC
+  `, [pageSize, (page - 1) * pageSize]);
+  const entries = rows.map(row => ({
+    id: row.request_id,
+    requestedAt: row.requested_at,
+    finishedAt: row.finished_at,
+    requester: row.requester,
+    status: payEftsStatus(row.last_action, row.requested_at),
+    downloaded: row.downloaded,
+    duplicates: row.duplicates,
+    conflicts: row.conflicts,
+  }));
+  return res.json({ entries, total: rows[0]?.total ?? 0, pageSize });
 });
 
 // Trigger a manual SFTP sync (admin only)

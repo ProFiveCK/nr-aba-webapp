@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { useAuth } from '../contexts/useAuth';
 import { useToast } from '../contexts/useToast';
-import { Icon } from '../components/Ui';
+import { Icon, Pager } from '../components/Ui';
+import { formatDateTime } from '../lib/date';
 import { apiClient } from '../lib/api';
 
 interface PayrollResponse {
@@ -111,7 +112,7 @@ function PayEftsDownload() {
                 {result && (
                     <>
                         <p className="text-gray-800">
-                            {new Date(result.completedAt).toLocaleString()} · Downloaded {result.downloaded} · Skipped {result.duplicates} with matching contents
+                            {formatDateTime(result.completedAt)} · Downloaded {result.downloaded} · Skipped {result.duplicates} with matching contents
                         </p>
                         {result.conflicts > 0 && (
                             <p className="mt-1 text-amber-800">
@@ -122,7 +123,123 @@ function PayEftsDownload() {
                     </>
                 )}
             </div>
+            <PayEftsHistory running={running} />
         </section>
+    );
+}
+
+const historyStatus = {
+    completed: 'Completed',
+    processing: 'Downloading',
+    unconfirmed: 'Unconfirmed',
+    busy: 'Already running',
+    not_configured: 'Not configured',
+};
+
+interface PayEftsHistoryPage {
+    entries: {
+        id: string;
+        requestedAt: string | null;
+        finishedAt: string | null;
+        requester: string;
+        status: keyof typeof historyStatus;
+        downloaded: number | null;
+        duplicates: number | null;
+        conflicts: number | null;
+    }[];
+    pageSize: number;
+    total: number;
+}
+
+function PayEftsHistory({ running }: { running: boolean }) {
+    const [open, setOpen] = useState(false);
+    const [page, setPage] = useState(0);
+    const [history, setHistory] = useState<PayEftsHistoryPage | null>(null);
+    const [error, setError] = useState('');
+    const [refresh, setRefresh] = useState(0);
+
+    useEffect(() => {
+        if (!open) return;
+        const controller = new AbortController();
+        let timer: number;
+        async function load() {
+            try {
+                const data = await apiClient.get<PayEftsHistoryPage>(
+                    '/payroll/payefts/history?page=' + (page + 1), { signal: controller.signal },
+                );
+                if (controller.signal.aborted) return;
+                setHistory(data);
+                setError('');
+                if (data.entries.some(entry => entry.status === 'processing')) {
+                    timer = window.setTimeout(load, 5000);
+                }
+            } catch {
+                if (!controller.signal.aborted) setError('Could not load the download log.');
+            }
+        }
+        void load();
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [open, page, refresh, running]);
+
+    return (
+        <details className="mt-4 border-t border-gray-200 pt-4" onToggle={event => setOpen(event.currentTarget.open)}>
+            <summary className="cursor-pointer text-sm font-semibold text-brand">PayEFTs download log</summary>
+            <div className="my-3 flex items-center justify-between gap-3">
+                <span className="text-xs text-gray-600">Nauru time</span>
+                <button type="button" className="toolbar-button" onClick={() => setRefresh(value => value + 1)}>
+                    <Icon name="refresh" /> Refresh
+                </button>
+            </div>
+            {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+            {!history && !error && <p className="text-sm text-gray-600">Loading downloads…</p>}
+            {history && history.entries.length === 0 && <p className="text-sm text-gray-600">No downloads recorded yet.</p>}
+            {history && history.entries.length > 0 && (
+                <>
+                    <div className="data-table-wrap">
+                        <div className="data-table-scroll">
+                            <table className="data-table" aria-label="PayEFTs download log">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Requested</th>
+                                        <th scope="col">Requested by</th>
+                                        <th scope="col">Status</th>
+                                        <th scope="col" className="text-right">Downloaded</th>
+                                        <th scope="col" className="text-right">Duplicates</th>
+                                        <th scope="col" className="text-right">Conflicts</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {history.entries.map(entry => (
+                                        <tr key={entry.id}>
+                                            <td>
+                                                {formatDateTime(entry.requestedAt)}
+                                                {entry.finishedAt && (
+                                                    <span className="block text-xs text-gray-500">
+                                                        Finished {formatDateTime(entry.finishedAt)}
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td>{entry.requester}</td>
+                                            <td className={entry.status === 'completed' ? 'text-emerald-700' : 'text-amber-800'}>
+                                                {historyStatus[entry.status]}
+                                            </td>
+                                            <td className="text-right tabular-nums">{entry.downloaded ?? '—'}</td>
+                                            <td className="text-right tabular-nums">{entry.duplicates ?? '—'}</td>
+                                            <td className="text-right tabular-nums">{entry.conflicts ?? '—'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <Pager page={page} pageCount={Math.ceil(history.total / history.pageSize)}
+                        total={history.total} pageSize={history.pageSize} setPage={setPage} />
+                </>
+            )}
+        </details>
     );
 }
 

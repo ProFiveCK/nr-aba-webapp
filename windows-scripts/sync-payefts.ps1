@@ -12,11 +12,22 @@ $state = Join-Path $Root '.payefts-state'
 $history = Join-Path $state 'hashes'
 $stage = Join-Path $state ([guid]::NewGuid().ToString('N'))
 
-# Reuse only the pinned SFTP connection. Never run the general sync commands.
-$connection = @(Get-Content -LiteralPath $SessionScript | Where-Object { $_ -match '^\s*open\s+' })
+# Read the pinned connection and the scheduled date-folder exclusions. The
+# general sync command itself is never executed by the Payroll worker.
+$session = Get-Content -LiteralPath $SessionScript
+$connection = @($session | Where-Object { $_ -match '^\s*open\s+' })
 if ($connection.Count -ne 1 -or $connection[0] -notmatch '^\s*open\s+sftp://' -or
     $connection[0] -notmatch '\s-hostkey=' -or $connection[0] -match '\s-hostkey=["'']?\*') {
     throw 'Expected one SFTP connection with a pinned host key.'
+}
+
+$syncLines = @($session | Where-Object { $_ -match '^\s*synchronize\s+local\s+' })
+if ($syncLines.Count -ne 1 -or $syncLines[0] -notmatch '-filemask="(\*>=3D\|\./CES/HRP/;[^"]+)"') {
+    throw 'Expected the general 3-day mask with the CES/HRP exclusion.'
+}
+$mask = $Matches[1].Replace('./CES/HRP/;','')
+if ($mask -notmatch '%TIMESTAMP-45D#yyyymm%\?\?/' -or $mask -notmatch '^[a-zA-Z0-9*>=|%;#?./~_-]+$') {
+    throw 'Expected the dated-folder exclusions from the scheduled script.'
 }
 
 [void][IO.Directory]::CreateDirectory($history)
@@ -27,11 +38,33 @@ try {
         'option batch abort'
         'option confirm off'
         $connection[0]
-        "synchronize local `"$stage`" `"/saas-in/CES/HRP/PayEFTs`" -filemask=`"*>=3D|*/.git*;*.tmp;*.part;~*;desktop.ini`" -criteria=none -preservetime -resumesupport=on -transfer=binary -rawtransfersettings ExcludeEmptyDirectories=on"
+        "synchronize local `"$stage`" `"/saas-in/CES/HRP/PayEFTs`" -filemask=`"$mask`" -criteria=none -preservetime -resumesupport=on -transfer=binary -rawtransfersettings ExcludeEmptyDirectories=on"
         'exit'
     )
-    $commands | & $WinSCP /ini=nul /nointeractiveinput 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'WinSCP could not complete the PayEFTs transfer.' }
+    $scriptPath = Join-Path $state ([guid]::NewGuid().ToString('N') + '.txt')
+    $process = New-Object Diagnostics.Process
+    try {
+        [IO.File]::WriteAllLines($scriptPath, $commands, [Text.UTF8Encoding]::new($true))
+        $process.StartInfo.FileName = $WinSCP
+        $process.StartInfo.Arguments = '/ini=nul /nointeractiveinput /script="' + $scriptPath + '"'
+        $process.StartInfo.UseShellExecute = $false
+        $process.StartInfo.CreateNoWindow = $true
+        $process.StartInfo.RedirectStandardInput = $true
+        $process.StartInfo.RedirectStandardOutput = $true
+        $process.StartInfo.RedirectStandardError = $true
+        [void]$process.Start()
+        $process.StandardInput.Close()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(120000)) {
+            & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F 2>&1 | Out-Null
+            throw 'WinSCP timed out'
+        }
+        if ($process.ExitCode -ne 0) { throw "WinSCP exit code $($process.ExitCode)" }
+    } finally {
+        $process.Dispose()
+        [IO.File]::Delete($scriptPath)
+    }
 
     # Seed the history from files already delivered by the old schedule.
     [void][IO.Directory]::CreateDirectory($destination)

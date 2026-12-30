@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { useAuth } from '../contexts/useAuth';
 import { useToast } from '../contexts/useToast';
@@ -32,29 +32,58 @@ function base64ToBlob(base64: string, mimeType: string) {
     return new Blob([bytes], { type: mimeType });
 }
 
-interface PayEftsResult {
-    downloaded: number;
-    duplicates: number;
-    conflicts: number;
-}
+type PayEftsStatus =
+    | { status: 'idle' }
+    | { status: 'processing' | 'unconfirmed'; requestId: string }
+    | { status: 'completed'; requestId: string; completedAt: string; downloaded: number; duplicates: number; conflicts: number };
+
+const payEftsPath = '/payroll/payefts/sync';
 
 function PayEftsDownload() {
     const [confirmed, setConfirmed] = useState(false);
-    const [running, setRunning] = useState(false);
-    const [result, setResult] = useState<PayEftsResult | null>(null);
+    const [submitting, setSubmitting] = useState(false);
+    const [current, setCurrent] = useState<PayEftsStatus | null>(null);
     const [error, setError] = useState('');
+    const running = submitting || current?.status === 'processing';
+    const result = current?.status === 'completed' ? current : null;
+
+    useEffect(() => {
+        if (current && current.status !== 'processing') return;
+        const controller = new AbortController();
+        const timer = window.setTimeout(async () => {
+            try {
+                const path = current ? payEftsPath + '?requestId=' + encodeURIComponent(current.requestId) : payEftsPath;
+                const status = await apiClient.get<PayEftsStatus>(path, { signal: controller.signal });
+                if (controller.signal.aborted) return;
+                setCurrent(status);
+                setError(status.status === 'unconfirmed'
+                    ? 'Could not confirm the download. Check the shared folder before retrying.'
+                    : '');
+            } catch {
+                if (!controller.signal.aborted) {
+                    setError('Could not check the download. Refresh the page to see the latest status.');
+                }
+            }
+        }, current ? 3000 : 0);
+        return () => {
+            window.clearTimeout(timer);
+            controller.abort();
+        };
+    }, [current]);
 
     async function download() {
-        setRunning(true);
+        setSubmitting(true);
         setConfirmed(false);
         setError('');
-        setResult(null);
+        setCurrent({ status: 'idle' });
         try {
-            setResult(await apiClient.post<PayEftsResult>('/payroll/payefts/sync', {}, { timeoutMs: 55_000 }));
+            setCurrent(await apiClient.post<PayEftsStatus>(payEftsPath, {}));
         } catch (err) {
-            setError(err instanceof Error ? err.message : 'Could not confirm the download.');
+            const message = err instanceof Error ? err.message : '';
+            setError(message && !message.trimStart().startsWith('<')
+                ? message : 'Could not confirm the request. Refresh the page before retrying.');
         } finally {
-            setRunning(false);
+            setSubmitting(false);
         }
     }
 
@@ -71,17 +100,18 @@ function PayEftsDownload() {
                     Payroll has finalised the filenames in SaaS.
                 </label>
                 <button type="button" className="toolbar-button toolbar-button-primary"
-                    disabled={!confirmed || running} onClick={download}>
+                    disabled={!confirmed || running || !current} onClick={download}>
                     <Icon name="download" />
                     {running ? 'Downloading…' : 'Download PayEFTs'}
                 </button>
             </div>
             <div role="status" className="mt-3 text-sm">
+                {running && !error && <p className="text-gray-600">Downloading PayEFTs. You can return to this page for the result.</p>}
                 {error && <p className="text-red-700">{error}</p>}
                 {result && (
                     <>
                         <p className="text-gray-800">
-                            Downloaded {result.downloaded} · Skipped {result.duplicates} with matching contents
+                            {new Date(result.completedAt).toLocaleString()} · Downloaded {result.downloaded} · Skipped {result.duplicates} with matching contents
                         </p>
                         {result.conflicts > 0 && (
                             <p className="mt-1 text-amber-800">

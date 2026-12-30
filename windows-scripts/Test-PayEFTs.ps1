@@ -39,9 +39,21 @@ try {
     Put $remote 'a.txt' 'one'
     Put $remote (Join-Path 'sub' 'b.txt') 'two'
 
+    # Windows: give the staging folder a permission the Banking folder lacks
+    # (dial-up users, S-1-5-1), as the private state folder has on the server.
+    if ($env:OS -eq 'Windows_NT') {
+        [void][IO.Directory]::CreateDirectory($state)
+        $null = & "$env:SystemRoot\System32\icacls.exe" $state /grant '*S-1-5-1:(OI)(CI)R' /q
+        if ($LASTEXITCODE) { throw 'Could not prepare the staging folder.' }
+    }
+
     'New files are copied, keeping subfolders.'
     $first = Sync
     Expect $first @{ success = $true; reason = ''; downloaded = 2; duplicates = 0; conflicts = 0 }
+    if ($env:OS -eq 'Windows_NT') {
+        $rules = (Get-Acl -LiteralPath (Join-Path $destination 'a.txt')).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if ($rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-1' }) { throw 'A copied file kept the permissions of the staging folder.' }
+    }
     Same 'a.txt' (Outcome $first 'a.txt') 'copied'
     Same 'b.txt' (Outcome $first (Join-Path 'sub' 'b.txt')) 'copied'
     if ([IO.File]::ReadAllText((Join-Path $destination (Join-Path 'sub' 'b.txt'))) -ne 'two') { throw 'b.txt was not published.' }

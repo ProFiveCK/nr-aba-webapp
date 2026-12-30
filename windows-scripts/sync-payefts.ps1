@@ -172,6 +172,12 @@ try {
             } else {
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
                 [IO.File]::Move($file.FullName, $target)
+                # A moved file keeps the private staging folder's permissions.
+                # Give it the Banking folder's, or the staff cannot see it.
+                if ($env:OS -eq 'Windows_NT') {
+                    $null = & "$env:SystemRoot\System32\icacls.exe" $target /reset /q
+                    if ($LASTEXITCODE) { throw 'Could not give the file the permissions of the folder.' }
+                }
                 Set-Marker $hash $name
                 $result.downloaded++
                 $files.Add([ordered]@{ name = $name; result = 'copied' })

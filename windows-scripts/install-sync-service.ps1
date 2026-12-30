@@ -3,22 +3,15 @@
 
 $ServiceName = "SFTPSyncWebService"
 $ScriptPath = "C:\Scripts\sftp-sync-web-service.ps1"
-$LogPath = "C:\Scripts\Logs\sync-web-service.log"
 
 Write-Host "Installing SFTP Sync Web Service..."
-
-# Create log directory if it doesn't exist
-$LogDir = Split-Path $LogPath
-if (!(Test-Path $LogDir)) {
-    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-}
 
 # Remove existing task if it exists
 Unregister-ScheduledTask -TaskName $ServiceName -Confirm:$false -ErrorAction SilentlyContinue
 
 # Create scheduled task action
 $Action = New-ScheduledTaskAction -Execute "PowerShell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`" *>> `"$LogPath`""
+    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
 
 # Create trigger (at startup)
 $Trigger = New-ScheduledTaskTrigger -AtStartup
@@ -43,13 +36,13 @@ Register-ScheduledTask -TaskName $ServiceName `
     -Settings $Settings `
     -Description "SFTP Sync Web Service - Listens for immediate sync requests on port 8088"
 
-Write-Host "✓ Service installed successfully as scheduled task: $ServiceName"
+Write-Host "Service installed successfully as scheduled task: $ServiceName"
 Write-Host ""
 Write-Host "To manage the service:"
 Write-Host "  Start:  Start-ScheduledTask -TaskName '$ServiceName'"
 Write-Host "  Stop:   Stop-ScheduledTask -TaskName '$ServiceName'"
 Write-Host "  Status: Get-ScheduledTask -TaskName '$ServiceName' | Select State"
-Write-Host "  Logs:   Get-Content '$LogPath' -Tail 50"
+Write-Host "  Logs:   C:\Scripts\Logs\sync-web-service-<year><month>.log"
 Write-Host ""
 Write-Host "Starting service now..."
 Start-ScheduledTask -TaskName $ServiceName

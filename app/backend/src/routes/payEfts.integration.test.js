@@ -10,10 +10,16 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   let release;
   const transfer = new Promise(resolve => { release = resolve; });
   t.after(() => release());
-  const service = createServer(async (req, res) => {
-    requests.push({ path: req.url, authorization: req.headers.authorization });
+  // An older worker: counts only, no request ID, no saved results.
+  let respond = async (req, res) => {
     await transfer;
     res.end(JSON.stringify({ success: true, downloaded: 2, duplicates: 1, conflicts: 0 }));
+  };
+  const service = createServer(async (req, res) => {
+    requests.push({ path: req.url, authorization: req.headers.authorization });
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    await respond(req, res, text ? JSON.parse(text) : {});
   });
   const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   await listen(service);
@@ -109,4 +115,86 @@ test('Payroll can only trigger PayEFTs through the authenticated Windows route',
   assert.equal(legacy.requestedAt, null);
   assert.ok(legacy.finishedAt);
   assert.equal(legacy.downloaded, null);
+
+  const settled = async (requestId) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const current = await (await status(requestId)).json();
+      if (current.status !== 'processing') return current;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('The download did not settle.');
+  };
+  const download = async () => {
+    const started = await post('payroll/payefts/sync');
+    assert.equal(started.status, 202);
+    return settled((await started.json()).requestId);
+  };
+  const actions = async (requestId) => (await pool.query(
+    'SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY id', [requestId],
+  )).rows.map(row => row.action);
+  const notFound = (req, res) => { res.statusCode = 404; res.end('{"success":false}'); };
+
+  // The worker reports why it failed, under the request ID it was given.
+  respond = (req, res, body) => res.end(JSON.stringify({
+    success: false, requestId: body.requestId, reason: 'timeout', downloaded: 0, duplicates: 0, conflicts: 0,
+  }));
+  const failed = await download();
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.reason, 'timeout');
+  assert.equal(failed.downloaded, 0);
+  assert.deepEqual(await actions(failed.requestId), ['payroll.payefts.started', 'payroll.payefts.failed']);
+  const failedRow = (await (await history()).json()).entries[0];
+  assert.equal(failedRow.status, 'failed');
+  assert.equal(failedRow.reason, 'timeout');
+  assert.ok(failedRow.finishedAt);
+
+  // A dropped connection: the saved result is collected by request ID.
+  const saved = {
+    success: true, downloaded: 1, duplicates: 3, alreadyPresent: 2, seenBefore: 1, conflicts: 0,
+    seenBeforeFiles: { value: ['renamed.txt'], Count: 1 }, conflictFiles: [], seconds: 61.2,
+  };
+  respond = (req, res) => {
+    if (req.method === 'POST') return res.destroy();
+    assert.match(req.url, /^\/payroll\/payefts\/result\?requestId=[0-9a-f-]{36}$/);
+    return res.end(JSON.stringify({ ...saved, requestId: req.url.split('=')[1] }));
+  };
+  const collected = await download();
+  assert.equal(collected.status, 'completed');
+  assert.equal(collected.downloaded, 1);
+  assert.equal(collected.alreadyPresent, 2);
+  assert.equal(collected.seenBefore, 1);
+  assert.deepEqual(collected.seenBeforeFiles, ['renamed.txt']);
+  assert.equal(collected.seconds, undefined);
+  const collectedRow = (await (await history()).json()).entries[0];
+  assert.equal(collectedRow.alreadyPresent, 2);
+  assert.equal(collectedRow.seenBefore, 1);
+
+  // No answer and no saved result: only then is the request unconfirmed.
+  respond = (req, res) => (req.method === 'POST' ? res.destroy() : notFound(req, res));
+  const unknown = await download();
+  assert.equal(unknown.status, 'unconfirmed');
+  assert.deepEqual(await actions(unknown.requestId), ['payroll.payefts.started', 'payroll.payefts.unconfirmed']);
+
+  // A failure reported for another request is not trusted.
+  respond = (req, res) => res.end(JSON.stringify({ success: false, requestId: randomUUID(), reason: 'timeout' }));
+  assert.equal((await download()).status, 'unconfirmed');
+
+  // A backend restart loses the request in progress. The saved result is
+  // collected when the user next looks, and the run may still be going.
+  const startedRow = (minutesAgo) => pool.query(`
+    INSERT INTO audit_log (actor_id, actor_email, action, entity_type, entity_id, created_at)
+    VALUES ($1, $2, 'payroll.payefts.started', 'payroll_payefts', $3, NOW() - $4 * INTERVAL '1 minute')
+    RETURNING entity_id
+  `, [user.id, user.email, randomUUID(), minutesAgo]).then(result => result.rows[0].entity_id);
+  respond = notFound;
+  const interrupted = await startedRow(1);
+  assert.deepEqual(await (await status(interrupted)).json(), { status: 'processing', requestId: interrupted });
+  assert.deepEqual(await actions(interrupted), ['payroll.payefts.started']);
+  respond = (req, res) => res.end(JSON.stringify({ ...saved, requestId: interrupted }));
+  assert.equal((await (await status(interrupted)).json()).status, 'completed');
+  assert.deepEqual(await actions(interrupted), ['payroll.payefts.started', 'payroll.payefts.completed']);
+  respond = notFound;
+  const lost = await startedRow(10);
+  assert.deepEqual(await (await status(lost)).json(), { status: 'unconfirmed', requestId: lost });
+  assert.deepEqual(await actions(lost), ['payroll.payefts.started', 'payroll.payefts.unconfirmed']);
 });

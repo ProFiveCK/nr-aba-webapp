@@ -33,12 +33,33 @@ function base64ToBlob(base64: string, mimeType: string) {
     return new Blob([bytes], { type: mimeType });
 }
 
+// Older workers report duplicates only, without the breakdown or the filenames.
 type PayEftsStatus =
     | { status: 'idle' }
     | { status: 'processing' | 'unconfirmed'; requestId: string }
-    | { status: 'completed'; requestId: string; completedAt: string; downloaded: number; duplicates: number; conflicts: number };
+    | { status: 'failed'; requestId: string; reason: string; downloaded: number }
+    | {
+        status: 'completed'; requestId: string; completedAt: string;
+        downloaded: number; duplicates: number; conflicts: number;
+        alreadyPresent?: number; seenBefore?: number; seenBeforeFiles?: string[]; conflictFiles?: string[];
+    };
 
 const payEftsPath = '/payroll/payefts/sync';
+
+const failureReason: Record<string, string> = {
+    timeout: 'SaaS took too long.',
+    connect: 'Could not connect to SaaS.',
+    transfer: 'The transfer from SaaS stopped.',
+    access: 'The server could not open the Banking folder.',
+    busy: 'Another download was running.',
+    setup: 'The Windows server is not set up for Payroll downloads.',
+    copy: 'Some files could not be copied.',
+};
+
+function failureMessage(reason: string | null, downloaded: number | null) {
+    return (failureReason[reason ?? ''] ?? 'The Windows server reported an error.')
+        + (downloaded ? ` ${downloaded} copied before it stopped.` : ' Nothing was copied.');
+}
 
 function PayEftsDownload() {
     const [confirmed, setConfirmed] = useState(false);
@@ -59,7 +80,7 @@ function PayEftsDownload() {
                 setCurrent(status);
                 setError(status.status === 'unconfirmed'
                     ? 'Could not confirm the download. Check the shared folder before retrying.'
-                    : '');
+                    : status.status === 'failed' ? 'Download failed. ' + failureMessage(status.reason, status.downloaded) : '');
             } catch {
                 if (!controller.signal.aborted) {
                     setError('Could not check the download. Refresh the page to see the latest status.');
@@ -113,12 +134,23 @@ function PayEftsDownload() {
                 {result && (
                     <>
                         <p className="text-gray-800">
-                            {formatDateTime(result.completedAt)} · Downloaded {result.downloaded} · Skipped {result.duplicates} with matching contents
+                            {formatDateTime(result.completedAt)} · {result.downloaded + result.duplicates + result.conflicts === 0
+                                ? 'No PayEFTs files changed in SaaS in the last 3 days'
+                                : result.alreadyPresent === undefined
+                                    ? `Downloaded ${result.downloaded} · Skipped ${result.duplicates} with matching contents`
+                                    : `Downloaded ${result.downloaded} · Already in the folder ${result.alreadyPresent}`}
                         </p>
+                        {!!result.seenBefore && (
+                            <p className="mt-1 text-amber-800">
+                                {result.seenBefore} skipped: delivered before under another name, or since moved out of the folder.
+                                {' '}{result.seenBeforeFiles?.join(', ')}
+                            </p>
+                        )}
                         {result.conflicts > 0 && (
                             <p className="mt-1 text-amber-800">
                                 {result.conflicts} skipped due to filename conflicts.
                                 Check the shared folder before processing these payments.
+                                {' '}{result.conflictFiles?.join(', ')}
                             </p>
                         )}
                     </>
@@ -133,6 +165,7 @@ const historyStatus = {
     completed: 'Completed',
     processing: 'Downloading',
     unconfirmed: 'Unconfirmed',
+    failed: 'Failed',
     busy: 'Already running',
     not_configured: 'Not configured',
 };
@@ -144,8 +177,11 @@ interface PayEftsHistoryPage {
         finishedAt: string | null;
         requester: string;
         status: keyof typeof historyStatus;
+        reason: string | null;
         downloaded: number | null;
         duplicates: number | null;
+        alreadyPresent: number | null;
+        seenBefore: number | null;
         conflicts: number | null;
     }[];
     pageSize: number;
@@ -208,7 +244,8 @@ function PayEftsHistory({ running }: { running: boolean }) {
                                         <th scope="col">Requested by</th>
                                         <th scope="col">Status</th>
                                         <th scope="col" className="text-right">Downloaded</th>
-                                        <th scope="col" className="text-right">Duplicates</th>
+                                        <th scope="col" className="text-right">Already in folder</th>
+                                        <th scope="col" className="text-right">Delivered before</th>
                                         <th scope="col" className="text-right">Conflicts</th>
                                     </tr>
                                 </thead>
@@ -226,9 +263,13 @@ function PayEftsHistory({ running }: { running: boolean }) {
                                             <td>{entry.requester}</td>
                                             <td className={entry.status === 'completed' ? 'text-emerald-700' : 'text-amber-800'}>
                                                 {historyStatus[entry.status]}
+                                                {entry.status === 'failed' && (
+                                                    <span className="block text-xs">{failureMessage(entry.reason, entry.downloaded)}</span>
+                                                )}
                                             </td>
                                             <td className="text-right tabular-nums">{entry.downloaded ?? '—'}</td>
-                                            <td className="text-right tabular-nums">{entry.duplicates ?? '—'}</td>
+                                            <td className="text-right tabular-nums">{entry.alreadyPresent ?? entry.duplicates ?? '—'}</td>
+                                            <td className="text-right tabular-nums">{entry.seenBefore ?? '—'}</td>
                                             <td className="text-right tabular-nums">{entry.conflicts ?? '—'}</td>
                                         </tr>
                                     ))}

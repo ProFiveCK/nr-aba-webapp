@@ -1,20 +1,16 @@
-# Run as Administrator
-# This opens port 8088 for the SFTP Sync Web Service
+# Run as Administrator.
+# Opens port 8088 for the SFTP Sync Web Service to the web app's backend only.
+# Example: .\setup-firewall.ps1 -BackendAddress 192.168.1.20
+param([Parameter(Mandatory)][string]$BackendAddress)
 
-Write-Host "Setting up Windows Firewall rule for SFTP Sync Service..."
-
-# Remove existing rule if it exists
 Remove-NetFirewallRule -DisplayName "SFTP Sync Web Service" -ErrorAction SilentlyContinue
-
-# Create new firewall rule
 New-NetFirewallRule -DisplayName "SFTP Sync Web Service" `
     -Direction Inbound `
     -Protocol TCP `
     -LocalPort 8088 `
+    -RemoteAddress $BackendAddress `
     -Action Allow `
-    -Enabled sTrue `
-    -Profile Any
+    -Enabled True `
+    -Profile Any | Out-Null
 
-Write-Host "✓ Firewall rule created successfully"
-Write-Host ""
-Write-Host "Port 8088 is now open for incoming connections"
+Write-Host "Port 8088 now accepts connections from $BackendAddress only."

@@ -53,32 +53,90 @@ async function safeFetchSyncUrl(url, init) {
 
 // ========== SFTP SYNC ENDPOINTS ==========
 
-// The Windows service owns both paths. The audit trail lets a user recover
-// the outcome after refreshing the page or losing the original connection.
-const payEftsTimeoutMs = 180_000;
+// The Windows service owns both paths. Its worker saves every result under the
+// request ID, so the outcome survives a dropped connection or a backend restart.
+// The worker stops WinSCP after five minutes and then copies the files.
+const payEftsWaitMs = 360_000;
 const payEftsPath = '/payroll/payefts/sync';
-let payEftsRunning = false;
+const payEftsFailures = ['timeout', 'connect', 'transfer', 'access', 'busy', 'setup', 'copy'];
+let payEftsCurrent = null;
+const payEftsRecoveries = new Map();
+
+async function askPayEfts(path, { timeoutMs, ...init }) {
+  try {
+    const response = await safeFetchSyncUrl(new URL(path, WINDOWS_SYNC_URL), {
+      ...init,
+      redirect: 'error',
+      headers: { ...init.headers, Authorization: `Bearer ${PAYEFTS_SYNC_TOKEN}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+const isCount = n => Number.isSafeInteger(n) && n >= 0;
+// Windows PowerShell 5.1 can serialise an array as { value: [...], Count }.
+const fileNames = list => (Array.isArray(list) ? list : Array.isArray(list?.value) ? list.value : [])
+  .filter(name => typeof name === 'string').slice(0, 20).map(name => name.slice(0, 200));
+
+// Turns a worker result into the audit entry to record. Anything unexpected is
+// no outcome. Older workers report success without the breakdown.
+function payEftsOutcome(result, requestId) {
+  if (!result || typeof result !== 'object') return null;
+  const { success, downloaded, duplicates, conflicts, alreadyPresent, seenBefore } = result;
+  if (success === true && [downloaded, duplicates, conflicts].every(isCount)) {
+    const metadata = { downloaded, duplicates, conflicts };
+    if (isCount(alreadyPresent) && isCount(seenBefore)) {
+      Object.assign(metadata, {
+        alreadyPresent, seenBefore,
+        seenBeforeFiles: fileNames(result.seenBeforeFiles), conflictFiles: fileNames(result.conflictFiles),
+      });
+    }
+    return { action: 'payroll.payefts.completed', metadata };
+  }
+  if (success === false && String(result.requestId).toLowerCase() === requestId) {
+    const reason = payEftsFailures.includes(result.reason) ? result.reason : 'error';
+    return { action: 'payroll.payefts.failed', metadata: { reason, downloaded: isCount(downloaded) ? downloaded : 0 } };
+  }
+  return null;
+}
+
+// The listener handles one request at a time, so asking for a saved result
+// waits for a run that is still in progress.
+async function settlePayEfts(audit, posted, timeoutMs, recordUnconfirmed = true) {
+  const outcome = payEftsOutcome(posted, audit.entityId) ?? payEftsOutcome(
+    await askPayEfts(`/payroll/payefts/result?requestId=${audit.entityId}`, { timeoutMs }), audit.entityId,
+  );
+  if (outcome || recordUnconfirmed) {
+    await recordAudit({ ...audit, ...(outcome ?? { action: 'payroll.payefts.unconfirmed' }) });
+  }
+}
 
 async function runPayEfts(audit) {
   try {
-    const url = new URL('/payroll/payefts', WINDOWS_SYNC_URL);
-    const response = await safeFetchSyncUrl(url, {
+    const posted = await askPayEfts('/payroll/payefts', {
       method: 'POST',
-      redirect: 'error',
-      headers: { Authorization: `Bearer ${PAYEFTS_SYNC_TOKEN}` },
-      signal: AbortSignal.timeout(payEftsTimeoutMs),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: audit.entityId }),
+      timeoutMs: payEftsWaitMs,
     });
-    if (!response.ok) throw new Error('Windows service rejected the download.');
-    const { success, downloaded, duplicates, conflicts } = await response.json();
-    if (success !== true || ![downloaded, duplicates, conflicts].every(n => Number.isSafeInteger(n) && n >= 0)) {
-      throw new Error('Unconfirmed PayEFTs result.');
-    }
-    await recordAudit({ ...audit, action: 'payroll.payefts.completed', metadata: { downloaded, duplicates, conflicts } });
-  } catch {
-    await recordAudit({ ...audit, action: 'payroll.payefts.unconfirmed' });
+    await settlePayEfts(audit, posted, payEftsWaitMs);
   } finally {
-    payEftsRunning = false;
+    payEftsCurrent = null;
   }
+}
+
+// A started request that this process is not running was cut off by a restart.
+// Collect its saved result. It stays unsettled while the run may still finish.
+function recoverPayEfts(audit, requestedAt) {
+  const id = audit.entityId;
+  if (!payEftsRecoveries.has(id)) {
+    const expired = Date.now() - requestedAt.getTime() >= payEftsWaitMs;
+    payEftsRecoveries.set(id, settlePayEfts(audit, null, 15_000, expired).finally(() => payEftsRecoveries.delete(id)));
+  }
+  return payEftsRecoveries.get(id);
 }
 
 router.post(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
@@ -88,40 +146,51 @@ router.post(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (r
     await recordAudit({ ...audit, action: 'payroll.payefts.not_configured', metadata: { requesterName } });
     return res.status(503).json({ message: 'Payroll downloads are not configured. Contact ICT.' });
   }
-  if (payEftsRunning) {
+  if (payEftsCurrent) {
     await recordAudit({ ...audit, action: 'payroll.payefts.busy', metadata: { requesterName } });
     return res.status(409).json({ message: 'A PayEFTs download is already running.' });
   }
-  payEftsRunning = true;
+  payEftsCurrent = audit.entityId;
   await recordAudit({ ...audit, action: 'payroll.payefts.started', metadata: { requesterName } });
   void runPayEfts(audit);
   return res.status(202).json({ status: 'processing', requestId: audit.entityId });
 });
 
-function payEftsStatus(action, requestedAt) {
+function payEftsStatus(action, requestedAt, requestId) {
   if (action === 'payroll.payefts.started') {
-    // A restart can interrupt a transfer before its final audit event is recorded.
-    return Date.now() - requestedAt.getTime() < payEftsTimeoutMs + 10_000 ? 'processing' : 'unconfirmed';
+    return requestId === payEftsCurrent || Date.now() - requestedAt.getTime() < payEftsWaitMs
+      ? 'processing' : 'unconfirmed';
   }
   return action.replace('payroll.payefts.', '');
 }
 
-router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
-  res.set('Cache-Control', 'private, no-store');
+async function latestPayEfts(userId, requestId) {
   const { rows: [entry] } = await pool.query(`
     SELECT entity_id, action, metadata, created_at
     FROM audit_log
     WHERE actor_id = $1 AND entity_type = 'payroll_payefts' AND entity_id IS NOT NULL
-      AND action IN ('payroll.payefts.started', 'payroll.payefts.completed', 'payroll.payefts.unconfirmed')
+      AND action IN ('payroll.payefts.started', 'payroll.payefts.completed',
+                     'payroll.payefts.failed', 'payroll.payefts.unconfirmed')
       AND ($2::text IS NULL OR entity_id = $2)
     ORDER BY id DESC LIMIT 1
-  `, [req.user.id, req.query.requestId ?? null]);
+  `, [userId, requestId ?? null]);
+  return entry;
+}
+
+router.get(payEftsPath, requirePermission(PERMISSIONS.PAYROLL_ACCESS), async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  let entry = await latestPayEfts(req.user.id, req.query.requestId);
   if (!entry) return res.json({ status: req.query.requestId ? 'unconfirmed' : 'idle' });
   const requestId = entry.entity_id;
-  if (entry.action === 'payroll.payefts.completed') {
-    return res.json({ status: 'completed', requestId, completedAt: entry.created_at, ...entry.metadata });
+  if (entry.action === 'payroll.payefts.started' && requestId !== payEftsCurrent) {
+    await recoverPayEfts({ actor: actorFrom(req), entityType: 'payroll_payefts', entityId: requestId }, entry.created_at);
+    entry = await latestPayEfts(req.user.id, requestId);
   }
-  return res.json({ status: payEftsStatus(entry.action, entry.created_at), requestId });
+  const status = payEftsStatus(entry.action, entry.created_at, requestId);
+  if (status === 'completed' || status === 'failed') {
+    return res.json({ status, requestId, completedAt: entry.created_at, ...entry.metadata });
+  }
+  return res.json({ status, requestId });
 });
 
 // Older runs recorded only the outcome, without a request ID. Give each of
@@ -141,11 +210,14 @@ router.get('/payroll/payefts/history', requirePermission(PERMISSIONS.PAYROLL_ACC
                'payroll.payefts.started', 'payroll.payefts.busy', 'payroll.payefts.not_configured'
              )) AS requested_at,
              MAX(created_at) FILTER (WHERE action IN (
-               'payroll.payefts.completed', 'payroll.payefts.unconfirmed'
+               'payroll.payefts.completed', 'payroll.payefts.failed', 'payroll.payefts.unconfirmed'
              )) AS finished_at,
              MAX((metadata->>'downloaded')::int) AS downloaded,
              MAX((metadata->>'duplicates')::int) AS duplicates,
+             MAX((metadata->>'alreadyPresent')::int) AS already_present,
+             MAX((metadata->>'seenBefore')::int) AS seen_before,
              MAX((metadata->>'conflicts')::int) AS conflicts,
+             MAX(metadata->>'reason') AS reason,
              (array_agg(action ORDER BY id DESC))[1] AS last_action,
              MIN(id) AS first_id, COUNT(*) OVER()::int AS total
       FROM audit_log
@@ -163,9 +235,12 @@ router.get('/payroll/payefts/history', requirePermission(PERMISSIONS.PAYROLL_ACC
     requestedAt: row.requested_at,
     finishedAt: row.finished_at,
     requester: row.requester,
-    status: payEftsStatus(row.last_action, row.requested_at),
+    status: payEftsStatus(row.last_action, row.requested_at, row.request_id),
+    reason: row.reason,
     downloaded: row.downloaded,
     duplicates: row.duplicates,
+    alreadyPresent: row.already_present,
+    seenBefore: row.seen_before,
     conflicts: row.conflicts,
   }));
   return res.json({ entries, total: rows[0]?.total ?? 0, pageSize });
